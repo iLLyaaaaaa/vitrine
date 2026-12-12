@@ -1,0 +1,43 @@
+# Virtual environments and Python caches
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build output (PyInstaller, S8)
+/build/
+/dist/
+
+# Tool output (dump_icons.py, render_gif.py)
+/out/
+
+# Logs and local data
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Prototype media: kept locally, not committed until the owner decides
+docs/prototype/*.mp4
+docs/prototype/*.png
+*.zip
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Machine-specific editor and OS files
+/.idea/
+/.vscode/
+/.claude/settings.local.json
+Thumbs.db
+.DS_Store

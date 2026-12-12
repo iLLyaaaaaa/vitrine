@@ -1,0 +1,414 @@
+"""Transparent, always-on-top, click-through overlay window.
+
+S0 minimum: the window plus a GL-rendered spinning colour cube, so we can
+check click-through, taskbar / Alt-Tab hiding, and CPU cost.
+
+Run the demo:
+    .venv\\Scripts\\python -m vitrine.overlay            # spin 20 s, idle 20 s, twice
+    .venv\\Scripts\\python -m vitrine.overlay --spin 0   # spin until Ctrl+C
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import math
+import os
+import signal
+import sys
+import time
+from ctypes import wintypes
+
+import numpy as np
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QGuiApplication, QImage, QMatrix4x4, QPainter, QVector3D
+from PySide6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLVertexArrayObject,
+)
+from PySide6.QtWidgets import QApplication, QWidget
+
+from vitrine.renderer.gl import (
+    GL_CULL_FACE,
+    GL_DEPTH_TEST,
+    GL_FLOAT,
+    GL_TRIANGLES,
+    OffscreenGL,
+)
+
+# --- Win32 extended styles ------------------------------------------------
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+_user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+_user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+_user32.SetWindowPos.argtypes = [
+    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
+]
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+_user32.GetWindow.restype = wintypes.HWND
+
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+CLICK_THROUGH_EX = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_FRAMECHANGED = 0x1, 0x2, 0x10, 0x20
+
+
+def apply_click_through(hwnd: int) -> int:
+    """Add the click-through / no-activate / tool-window ex styles. Returns the new ex style."""
+    ex = _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    if ex & CLICK_THROUGH_EX != CLICK_THROUGH_EX:
+        _user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | CLICK_THROUGH_EX)
+        _user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    return _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+
+
+def window_rect_physical(hwnd: int) -> QRect:
+    r = wintypes.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top)
+
+
+# --- coordinates ----------------------------------------------------------
+
+def screen_at_physical(x: int, y: int):
+    """The QScreen containing physical point (x, y).
+
+    On Windows Qt keeps each screen's origin at its native position and scales
+    only the extent, so a screen covers [origin, origin + size * dpr).
+    """
+    for s in QGuiApplication.screens():
+        g, dpr = s.geometry(), s.devicePixelRatio()
+        if g.x() <= x < g.x() + g.width() * dpr and g.y() <= y < g.y() + g.height() * dpr:
+            return s
+    return QGuiApplication.primaryScreen()
+
+
+def physical_to_logical(x: int, y: int) -> QPoint:
+    s = screen_at_physical(x, y)
+    g, dpr = s.geometry(), s.devicePixelRatio()
+    return QPoint(round(g.x() + (x - g.x()) / dpr), round(g.y() + (y - g.y()) / dpr))
+
+
+def physical_rect_to_logical(left: int, top: int, right: int, bottom: int) -> QRect:
+    s = screen_at_physical((left + right) // 2, (top + bottom) // 2)
+    g, dpr = s.geometry(), s.devicePixelRatio()
+    lx = g.x() + (left - g.x()) / dpr
+    ly = g.y() + (top - g.y()) / dpr
+    return QRect(round(lx), round(ly), round((right - left) / dpr), round((bottom - top) / dpr))
+
+
+# --- overlay window -------------------------------------------------------
+
+class OverlayWindow(QWidget):
+    """Frameless, translucent, top-most, input-transparent widget that paints a QImage."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._image: QImage | None = None
+        self.ex_style = 0
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        super().showEvent(event)
+        self.ex_style = apply_click_through(int(self.winId()))
+
+    def set_image(self, image: QImage) -> None:
+        self._image = image
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if self._image is None:
+            return
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.drawImage(self.rect(), self._image)
+        p.end()
+
+
+# --- S0 demo: spinning cube ----------------------------------------------
+
+_VERT = """
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_col;
+layout(location = 2) in vec3 a_nrm;
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+out vec3 v_col;
+out vec3 v_nrm;
+void main() {
+    v_col = a_col;
+    v_nrm = mat3(u_model) * a_nrm;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"""
+
+_FRAG = """
+#version 330 core
+in vec3 v_col;
+in vec3 v_nrm;
+out vec4 frag;
+void main() {
+    vec3 L = normalize(vec3(-0.55, 0.75, 0.75));
+    float d = max(dot(normalize(v_nrm), L), 0.0);
+    vec3 c = v_col * (0.35 + 0.75 * d);
+    frag = vec4(c, 1.0);   // opaque, so premultiplied == straight
+}
+"""
+
+
+def _cube_vertices() -> np.ndarray:
+    faces = [  # normal, colour
+        ((0, 0, 1), (0.95, 0.35, 0.55)),
+        ((0, 0, -1), (0.35, 0.75, 0.95)),
+        ((1, 0, 0), (0.98, 0.78, 0.30)),
+        ((-1, 0, 0), (0.55, 0.90, 0.55)),
+        ((0, 1, 0), (0.75, 0.55, 0.98)),
+        ((0, -1, 0), (0.98, 0.60, 0.30)),
+    ]
+    out = []
+    for n, col in faces:
+        n = np.array(n, dtype=np.float32)
+        # two tangent axes for this face, ordered so the winding is CCW from outside
+        u = np.array([n[1], n[2], n[0]], dtype=np.float32)
+        v = np.cross(n, u)
+        corners = [n + s * u + t * v for s, t in ((-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1))]
+        for c in corners:
+            out.append([*(c * 0.5), *col, *n])
+    return np.array(out, dtype=np.float32)
+
+
+class SpinningCube:
+    def __init__(self, glw: OffscreenGL) -> None:
+        self.glw = glw
+        glw.make_current()
+        self.prog = QOpenGLShaderProgram()
+        if not self.prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VERT):
+            raise RuntimeError(self.prog.log())
+        if not self.prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, _FRAG):
+            raise RuntimeError(self.prog.log())
+        if not self.prog.link():
+            raise RuntimeError(self.prog.log())
+
+        data = _cube_vertices()
+        self.count = len(data)
+        self.vao = QOpenGLVertexArrayObject()
+        self.vao.create()
+        self.vao.bind()
+        self.vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+        self.vbo.create()
+        self.vbo.bind()
+        self.vbo.allocate(data.tobytes(), data.nbytes)
+        stride = 9 * 4
+        for loc, off in ((0, 0), (1, 12), (2, 24)):
+            self.prog.enableAttributeArray(loc)
+            self.prog.setAttributeBuffer(loc, GL_FLOAT, off, 3, stride)
+        self.vao.release()
+        self.vbo.release()
+
+    def render(self, t: float) -> QImage:
+        glw, g = self.glw, self.glw.gl
+        glw.begin()
+        g.glEnable(GL_DEPTH_TEST)
+        g.glEnable(GL_CULL_FACE)
+
+        model = QMatrix4x4()
+        model.translate(0.0, 0.05 * math.sin(t * 2.0), 0.0)
+        model.rotate(20.0, 1.0, 0.0, 0.0)
+        model.rotate(math.degrees(t * 1.6), 0.0, 1.0, 0.0)
+        model.rotate(math.degrees(t * 0.7), 1.0, 0.0, 0.0)
+        view = QMatrix4x4()
+        view.lookAt(QVector3D(0, 0, 3.2), QVector3D(0, 0, 0), QVector3D(0, 1, 0))
+        proj = QMatrix4x4()
+        proj.perspective(35.0, glw.width / glw.height, 0.1, 20.0)
+
+        self.prog.bind()
+        self.prog.setUniformValue("u_mvp", proj * view * model)
+        self.prog.setUniformValue("u_model", model)
+        self.vao.bind()
+        g.glDrawArrays(GL_TRIANGLES, 0, self.count)
+        self.vao.release()
+        self.prog.release()
+        return glw.end()
+
+
+class CpuMeter:
+    """Process CPU usage between calls (all threads), like Task Manager's CPU column."""
+
+    def __init__(self) -> None:
+        self.cores = os.cpu_count() or 1
+        self.reset()
+
+    def reset(self) -> None:
+        self._wall = time.perf_counter()
+        self._cpu = time.process_time()
+
+    def sample(self) -> tuple[float, float]:
+        """Returns (% of one core, % of whole machine) and restarts the window."""
+        wall, cpu = time.perf_counter(), time.process_time()
+        dw = max(wall - self._wall, 1e-6)
+        one_core = 100.0 * (cpu - self._cpu) / dw
+        self._wall, self._cpu = wall, cpu
+        return one_core, one_core / self.cores
+
+
+class CubeDemo:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.win = OverlayWindow()
+
+        # Place the window (logical size) at a physical position.
+        size = args.size
+        lp = physical_to_logical(*args.pos) if args.pos else None
+        if lp is None:
+            work = QGuiApplication.primaryScreen().availableGeometry()
+            lp = QPoint(work.x() + 20, work.y() + 20)
+        self.win.setGeometry(lp.x(), lp.y(), size[0], size[1])
+        dpr = (self.win.screen() or QGuiApplication.primaryScreen()).devicePixelRatio()
+        px_w, px_h = round(size[0] * dpr), round(size[1] * dpr)
+
+        self.glw = OffscreenGL(px_w, px_h, samples=4)
+        print(self.glw.info())
+        self.cube = SpinningCube(self.glw)
+
+        self.timer = QTimer()
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(1000 // args.fps)
+        self.timer.timeout.connect(self._tick)
+
+        self.report = QTimer()
+        self.report.setInterval(2000)
+        self.report.timeout.connect(self._report)
+
+        self.cpu = CpuMeter()
+        self.t0 = time.perf_counter()
+        self.frames = 0
+        self.frame_ms = 0.0
+        self.cycle = 0
+        self.spinning = False
+
+    # phases
+    def start(self) -> None:
+        self.report.start()
+        self._spin()
+
+    def _spin(self) -> None:
+        self.spinning = True
+        self.cycle += 1
+        self.win.show()
+        self._reset_stats()
+        hwnd = int(self.win.winId())
+        print(f"[cycle {self.cycle}] SPIN  window logical {self.win.geometry().getRect()} "
+              f"physical {window_rect_physical(hwnd).getRect()} ex_style=0x{self.win.ex_style:08X}")
+        self.timer.start()
+        QTimer.singleShot(500, self._check_click_through)
+        if self.args.spin > 0:
+            QTimer.singleShot(int(self.args.spin * 1000), self._idle)
+
+    def _check_click_through(self) -> None:
+        """WindowFromPoint skips click-through windows: the centre must hit what is below."""
+        from vitrine import desktop
+
+        hwnd = int(self.win.winId())
+        r = window_rect_physical(hwnd)
+        cx, cy = r.x() + r.width() // 2, r.y() + r.height() // 2
+        hit = desktop.window_from_point(cx, cy)
+        owner = _user32.GetWindow(hwnd, 4)  # GW_OWNER
+        ex = _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        print(f"  check: WindowFromPoint(centre) -> {desktop.class_name(hit)!r} "
+              f"({'passes through' if hit != hwnd else 'BLOCKED by overlay'}); "
+              f"TOOLWINDOW={'y' if ex & WS_EX_TOOLWINDOW else 'n'} "
+              f"NOACTIVATE={'y' if ex & WS_EX_NOACTIVATE else 'n'} "
+              f"TRANSPARENT={'y' if ex & WS_EX_TRANSPARENT else 'n'} "
+              f"owner={'0x%X' % owner if owner else 'none'}")
+
+    def _idle(self) -> None:
+        self.spinning = False
+        self.timer.stop()
+        self.win.hide()           # GL context is kept
+        self._reset_stats()
+        print(f"[cycle {self.cycle}] IDLE  render loop stopped, window hidden")
+        QTimer.singleShot(int(self.args.idle * 1000), self._next)
+
+    def _next(self) -> None:
+        if self.cycle >= self.args.cycles:
+            print("done")
+            QApplication.quit()
+        else:
+            self._spin()
+
+    # per frame
+    def _tick(self) -> None:
+        t_start = time.perf_counter()
+        img = self.cube.render(time.perf_counter() - self.t0)
+        self.win.set_image(img)
+        self.frame_ms += (time.perf_counter() - t_start) * 1000.0
+        self.frames += 1
+
+    def _reset_stats(self) -> None:
+        self.cpu.reset()
+        self.frames, self.frame_ms = 0, 0.0
+        self._stats_t = time.perf_counter()
+
+    def _report(self) -> None:
+        one, total = self.cpu.sample()
+        dt = time.perf_counter() - self._stats_t
+        state = "SPIN" if self.spinning else "IDLE"
+        extra = ""
+        if self.spinning and self.frames:
+            extra = f" | {self.frames / dt:5.1f} fps, render+readback {self.frame_ms / self.frames:4.2f} ms"
+        print(f"  {state}  CPU {total:5.2f}% of machine ({one:5.1f}% of one core, {self.cpu.cores} cores){extra}")
+        self.frames, self.frame_ms = 0, 0.0
+        self._stats_t = time.perf_counter()
+
+
+def _parse_pair(s: str) -> tuple[int, int]:
+    a, b = s.split(",")
+    return int(a), int(b)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="S0 overlay demo: click-through spinning GL cube")
+    ap.add_argument("--spin", type=float, default=20.0, help="seconds spinning per cycle (0 = forever)")
+    ap.add_argument("--idle", type=float, default=20.0, help="seconds idle (hidden) per cycle")
+    ap.add_argument("--cycles", type=int, default=2)
+    ap.add_argument("--fps", type=int, default=60, choices=(30, 60))
+    ap.add_argument("--pos", type=_parse_pair, default=None,
+                    help="window top-left in physical px, e.g. 20,20 (default: primary work area +20,+20)")
+    ap.add_argument("--size", type=_parse_pair, default=(450, 520), help="logical size w,h")
+    args = ap.parse_args(argv)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    keepalive = QTimer()       # lets Python see Ctrl+C while Qt's loop runs
+    keepalive.start(250)
+    keepalive.timeout.connect(lambda: None)
+
+    demo = CubeDemo(args)
+    demo.start()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
