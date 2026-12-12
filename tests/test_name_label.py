@@ -25,7 +25,7 @@ def width(text: str, px: int) -> float:
     return sum(px * (1.0 if ord(c) > 0x2E7F else 0.55) for c in text)
 
 
-BOX = N.TextBox(256, 256, 300, 160)
+BOX = N.TextBox(256, 256, 400, 220)
 
 
 # ------------------------------------------------------------------ placement
@@ -67,22 +67,21 @@ def test_size_shrinks_with_length_then_wraps_to_two_lines():
 
 
 def test_two_lines_prefer_a_space():
-    lay = N.layout_name("Quarterly report final version.docx", N.TextBox(256, 256, 380, 160), width)
+    lay = N.layout_name("Quarterly report final version.docx", N.TextBox(256, 256, 500, 220), width)
     assert len(lay.lines) == 2 and lay.lines[0].endswith(("report", "final", "Quarterly"))
 
 
 def test_words_are_broken_only_when_one_is_longer_than_a_line():
-    box = N.TextBox(256, 256, 280, 160)
-    lay = N.layout_name("Quarterly report final.pdf", box, width)
-    # every line break falls at a space or right after the ellipsis, never inside a word
-    for first, second in zip(lay.lines, lay.lines[1:]):
-        assert first.endswith(N.ELLIPSIS) or " " + second in "Quarterly report final.pdf", lay.lines
-    lay = N.layout_name("Supercalifragilisticexpialidocious", N.TextBox(256, 256, 380, 160), width)
+    for box in (N.TextBox(256, 256, 400, 220), N.TextBox(256, 256, 300, 220)):   # wrapped / elided
+        lay = N.layout_name("Quarterly report final.pdf", box, width)
+        for first, second in zip(lay.lines, lay.lines[1:]):
+            assert first.endswith(N.ELLIPSIS) or " " + second in "Quarterly report final.pdf", lay.lines
+    lay = N.layout_name("Supercalifragilisticexpialidocious", N.TextBox(256, 256, 480, 220), width)
     assert len(lay.lines) == 2 and not lay.elided                 # one huge word: split, kept whole
 
 
 def test_dates_and_versions_stay_whole():
-    box = N.TextBox(256, 256, 300, 160)
+    box = N.TextBox(256, 256, 400, 220)
     lay = N.layout_name("会议纪要 2026-12.docx", box, width)
     assert all("2026-12" in t or "2026" not in t for t in lay.lines), lay.lines
     lay = N.layout_name("新建 文本文档.txt", box, width)
@@ -215,52 +214,109 @@ def test_back_pattern_is_unchanged_without_a_name(renderer):
     assert 50 < changed.sum() < 0.25 * (plain[..., 3] > 0).sum()
 
 
-# ------------------------------------------------------------------ thumbnails: the name goes low
-def folder_preview() -> np.ndarray:
-    """A folder thumbnail: back, a busy photo in the middle, a plain front flap below."""
+# ------------------------------------------------------------------ the best blank area (S4 round 5)
+S = N.LABEL_TEX / 256
+
+
+def page(lines=(), line_lum=110) -> np.ndarray:
     img = np.zeros((256, 256, 4), np.uint8)
-    img[30:220, 20:236] = (230, 170, 40, 255)                 # back of the folder
-    rng = np.random.default_rng(0)
-    img[60:150, 30:226, :3] = rng.integers(0, 255, (90, 196, 3))   # the content preview
-    img[140:220, 18:238] = (250, 200, 80, 255)                # the front flap
+    img[10:246, 40:216] = 255
+    for y in lines:
+        img[y:y + 3, 55:200, :3] = line_lum
     return img
 
 
-def test_thumbnail_name_sits_on_the_blank_lower_part():
+def block(rgba, name, keep_ext=True):
+    """(box, layout) and the text block's rectangle on the 256 px icon."""
+    box, lay = N.place_name(name, rgba, width, keep_ext)
+    tw = max(width(t, lay.px) for t in lay.lines)
+    th = len(lay.lines) * lay.px * N.LINE_GAP
+    return box, lay, ((box.cx - tw / 2) / S, (box.cy - th / 2) / S, (box.cx + tw / 2) / S, (box.cy + th / 2) / S)
+
+
+def covered(rgba, rect) -> float:
+    """Share of the text block over the icon's pattern."""
+    _, pattern = N.icon_maps(rgba)
+    x0, y0, x1, y1 = (int(round(v)) for v in rect)
+    return float(pattern[max(0, y0):y1, max(0, x0):x1].mean())
+
+
+def test_pdf_like_name_goes_on_the_blank_page_above_the_band():
+    pdf = page(range(30, 120, 9), line_lum=200)                   # faint lines: still blank
+    pdf[150:190, 30:226] = (210, 20, 30, 255)                     # the red band
+    pdf[160:180, 60:200:12, :3] = 255                             # "PDF" letters on it
+    _, lay, (x0, y0, x1, y1) = block(pdf, "资料.pdf")
+    assert y1 < 150 and not lay.elided                            # above the band
+    assert covered(pdf, (x0, y0, x1, y1)) == 0
+
+
+def test_txt_like_page_keeps_the_name_in_the_middle():
+    txt = page(range(20, 240, 8), line_lum=190)                   # faint ruled lines everywhere
+    box, lay, _ = block(txt, "资料.txt")
+    assert abs(box.cx / S - 128) < 12 and abs(box.cy / S - 128) < 30
+    assert lay.lines == ("资料.txt",)                              # one line, ".txt" not on its own
+
+
+def test_plain_folder_keeps_the_name_on_its_body():
+    rgba = fitted("folder")
+    ys, _ = np.nonzero(rgba[..., 3] >= 128)
+    box, lay, _ = block(rgba, "工作资料", keep_ext=False)
+    assert box.cy / S > (ys.min() + ys.max()) / 2 - 10             # the body, not the tab
+    assert lay.px >= 60                                            # a big, comfortable size
+
+
+def folder_preview() -> np.ndarray:
+    """A folder thumbnail: back, a busy photo in the middle, a plain front flap below."""
+    img = np.zeros((256, 256, 4), np.uint8)
+    img[30:220, 20:236] = (230, 170, 40, 255)                     # back of the folder
+    rng = np.random.default_rng(0)
+    img[60:150, 30:226, :3] = rng.integers(0, 255, (90, 196, 3))  # the content preview
+    img[140:220, 18:238] = (250, 200, 80, 255)                    # the front flap
+    return img
+
+
+def test_thumbnail_name_keeps_off_the_content():
     rgba = folder_preview()
-    box = N.low_text_box(rgba)
-    s = N.LABEL_TEX / 256
-    assert 150 * s < box.cy - box.max_h / 2 and box.cy + box.max_h / 2 < 220 * s   # on the flap
-    assert box.cy > N.text_box(rgba[..., 3]).cy                                   # lower than before
-    # a page preview: text lines above, a blank bottom margin
-    page = np.zeros((256, 256, 4), np.uint8)
-    page[10:246, 40:216] = 255
-    for y in range(30, 190, 8):
-        page[y:y + 3, 55:200, :3] = 110
-    box = N.low_text_box(page)
-    assert box.cy - box.max_h / 2 > 186 * s and box.cy + box.max_h / 2 < 246 * s  # under the last line (185)
-    # a short bottom margin: a smaller band still finds it
-    for y in range(190, 206, 8):
-        page[y:y + 3, 55:200, :3] = 110
-    box = N.low_text_box(page)
-    assert box.cy - box.max_h / 2 > 201 * s and box.cy + box.max_h / 2 < 246 * s
+    box, lay, rect = block(rgba, "照片集", keep_ext=False)
+    assert rect[1] > 140 and rect[3] < 220                        # on the flap
+    assert abs(box.cx / S - 128) < 6                              # centred on the folder
+    pg = page(range(30, 186, 8))                                   # a page preview: text, then a margin
+    _, _, rect = block(pg, "纪要.docx")
+    assert rect[1] > 186 and covered(pg, rect) == 0
 
 
-def test_thumbnail_without_a_blank_band_takes_the_lowest_band():
-    page = np.zeros((256, 256, 4), np.uint8)
-    page[10:246, 40:216] = 255
-    for y in range(20, 240, 8):
-        page[y:y + 3, 55:200, :3] = 110
-    box = N.low_text_box(page)
-    s = N.LABEL_TEX / 256
-    assert box is not None and box.cy + box.max_h / 2 > 220 * s                  # still at the bottom
+def test_size_follows_the_name_and_the_blank_area():
+    rgba = fitted("folder")
+    sizes = [block(rgba, n, keep_ext=False)[1].px for n in ("资料", "项目资料", "二〇二六年项目资料汇总")]
+    assert sizes[0] >= sizes[1] > sizes[2]
+    box, lay, _ = block(folder_preview(), "资料", keep_ext=False)
+    assert lay.px <= max(N.MIN_PX, box.cap)                        # comfortable, not crammed
+    assert lay.px * N.LINE_GAP <= box.max_h
 
 
-def test_make_label_for_a_thumbnail_keeps_off_the_content(qapp):
-    rgba = folder_preview()
-    lab = N.make_label("照片集", rgba, keep_ext=False, thumbnail=True)
+def test_crowded_icon_puts_the_name_where_it_covers_least():
+    """Logo filling the page (Excel, PowerPoint): over it as little as possible."""
+    xl = page()
+    xl[60:200, 75:185] = (30, 140, 70, 255)                       # the logo (less than the page)
+    _, lay, rect = block(xl, "资料.xlsx")
+    centre = (128 - (rect[2] - rect[0]) / 2, 128 - (rect[3] - rect[1]) / 2,
+              128 + (rect[2] - rect[0]) / 2, 128 + (rect[3] - rect[1]) / 2)
+    assert covered(xl, rect) < 0.5 * covered(xl, centre)
+    assert not lay.elided
+
+
+def test_short_names_are_never_cut_to_nothing():
+    lay = N.layout_name("资料.md", N.TextBox(100, 100, 80, 60), width)
+    assert not lay.elided or lay.kept == 0                        # "资….md" is never offered
+    assert N.worth(lay) == 0 or not lay.elided
+    lay = N.layout_name("二〇二六年度第三季度项目资料.docx", N.TextBox(256, 256, 300, 120), width)
+    stem_shown = "".join(lay.lines).replace(N.ELLIPSIS, "").replace(".docx", "")
+    assert lay.elided and len(stem_shown) >= N.MIN_KEEP and N.worth(lay) > 0
+
+
+def test_make_label_keeps_off_the_pattern(qapp):
+    pdf = page(range(30, 120, 9), line_lum=200)
+    pdf[150:190, 30:226] = (210, 20, 30, 255)
+    lab = N.make_label("资料.pdf", pdf)
     ys = np.nonzero(lab[..., 3].any(axis=1))[0]
-    s = N.LABEL_TEX / 256
-    assert ys.min() > 150 * s and ys.max() < 220 * s                              # below the photo
-    middle = N.make_label("照片集", rgba, keep_ext=False)
-    assert np.nonzero(middle[..., 3].any(axis=1))[0].min() < 150 * s               # plain icons: as before
+    assert ys.max() < 150 * S                                     # nothing on the band
