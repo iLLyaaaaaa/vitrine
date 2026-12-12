@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
 
     hover.shown.connect(on_show)
     hover.hidden.connect(on_hide)
-    hover.skipped.connect(lambda ev: log(f"skip  {ev.reason}"))
+    hover.skipped.connect(lambda ev: log(f"skip  {ev.reason}{'  [' + ev.detail + ']' if ev.detail else ''}"))
     hover.start()
 
     if args.cpu:

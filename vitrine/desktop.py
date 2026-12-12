@@ -155,9 +155,85 @@ def notification_state() -> int:
     return st.value
 
 
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+_kernel32 = ctypes.WinDLL("kernel32")
+_kernel32.OpenProcess.restype = wintypes.HANDLE
+_kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+]
+_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+# The desktop itself covers the whole monitor. When it is in front (after a
+# click on the desktop, or Win+D, which activates a WorkerW), it must never
+# count as a full-screen app.
+DESKTOP_CLASSES = frozenset({"Progman", "WorkerW", "SHELLDLL_DefView", "SysListView32"})
+
+
+def is_fullscreen(quns: int, fg_class: str, fg_rect: Rect | None, mon_rect: Rect | None) -> bool:
+    """Decide "a full-screen app is in front" from raw facts (pure, testable).
+
+    - Desktop in front -> never full screen.
+    - Presentation mode -> full screen (no window needed).
+    - QUNS busy / D3D full screen -> only if the foreground window really
+      covers its monitor; otherwise the shell's guess is not trusted.
+    """
+    if quns not in _FULLSCREEN_STATES:
+        return False
+    if fg_class in DESKTOP_CLASSES:
+        return False
+    if quns == QUNS_PRESENTATION_MODE:
+        return True
+    if fg_rect is None or mon_rect is None:
+        return False
+    return (fg_rect.left <= mon_rect.left and fg_rect.top <= mon_rect.top
+            and fg_rect.right >= mon_rect.right and fg_rect.bottom >= mon_rect.bottom)
+
+
+def process_name(hwnd) -> str:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    h = _kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return "?"
+    try:
+        buf = ctypes.create_unicode_buffer(512)
+        n = wintypes.DWORD(512)
+        if not _kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return "?"
+        return buf.value.rsplit("\\", 1)[-1]
+    finally:
+        _kernel32.CloseHandle(h)
+
+
+def fullscreen_check() -> tuple[bool, str]:
+    """(is a full-screen app in front, detail for the log)."""
+    quns = notification_state()
+    if quns not in _FULLSCREEN_STATES:
+        return False, f"quns={quns}"
+    fg = user32.GetForegroundWindow()
+    cls = class_name(fg) if fg else ""
+    fg_rect = mon_rect = None
+    if fg:
+        r = wintypes.RECT()
+        user32.GetWindowRect(fg, ctypes.byref(r))
+        fg_rect = Rect(r.left, r.top, r.right, r.bottom)
+        mi = MONITORINFOEXW()
+        mi.cbSize = ctypes.sizeof(MONITORINFOEXW)
+        if user32.GetMonitorInfoW(user32.MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), ctypes.byref(mi)):
+            m = mi.rcMonitor
+            mon_rect = Rect(m.left, m.top, m.right, m.bottom)
+    result = is_fullscreen(quns, cls, fg_rect, mon_rect)
+    detail = f"quns={quns} foreground={cls or '-'} ({process_name(fg) if fg else '-'}) rect={fg_rect}"
+    return result, detail
+
+
 def fullscreen_app_running() -> bool:
     """A full-screen app, D3D game or presentation is in front."""
-    return notification_state() in _FULLSCREEN_STATES
+    return fullscreen_check()[0]
 
 
 def is_renaming(listview_hwnd: int | None) -> bool:

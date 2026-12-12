@@ -33,7 +33,7 @@ class Env(Protocol):
     def buttons_down(self) -> bool: ...
     def listview_under(self, x: int, y: int) -> bool: ...
     def renaming(self) -> bool: ...
-    def fullscreen(self) -> bool: ...
+    def fullscreen(self) -> bool | tuple[bool, str]: ...
     def item_at(self, x: int, y: int) -> DesktopItem | None: ...
 
 
@@ -53,6 +53,7 @@ class Hide:
 class Skip:
     """Dwell completed but nothing was shown; reason is for the debug log."""
     reason: str      # "not-desktop", "renaming", "fullscreen", "no-item", "edit"
+    detail: str = ""
 
 
 class HoverLogic:
@@ -112,8 +113,10 @@ class HoverLogic:
             return [Skip("not-desktop")]
         if env.renaming():
             return [Skip("renaming")]
-        if env.fullscreen():
-            return [Skip("fullscreen")]
+        full = env.fullscreen()
+        full, detail = full if isinstance(full, tuple) else (bool(full), "")
+        if full:
+            return [Skip("fullscreen", detail)]
         item = env.item_at(x, y)
         if item is None:
             return [Skip("no-item")]
@@ -145,8 +148,8 @@ class DesktopEnv:
     def renaming(self) -> bool:
         return self._d.is_renaming(self.lv.hwnd)
 
-    def fullscreen(self) -> bool:
-        return self._d.fullscreen_app_running()
+    def fullscreen(self) -> tuple[bool, str]:
+        return self._d.fullscreen_check()
 
     def item_at(self, x: int, y: int) -> DesktopItem | None:
         return self._d.item_at(x, y, self.lv.hwnd)

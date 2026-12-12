@@ -188,6 +188,16 @@ def test_no_show_when_fullscreen():
     assert clk.run(1.0) == [Skip("fullscreen")]
 
 
+def test_fullscreen_detail_reaches_the_log_and_false_tuple_shows():
+    env, logic, clk = make()
+    env.fullscreen = lambda: (True, "quns=3 foreground=UnrealWindow")
+    env.pos = (130, 130)
+    assert clk.run(1.0) == [Skip("fullscreen", "quns=3 foreground=UnrealWindow")]
+    env.fullscreen = lambda: (False, "quns=2 foreground=WorkerW")   # desktop in front
+    env.pos = (140, 140)
+    assert shows(clk.run(0.7))
+
+
 def test_no_show_when_icons_hidden_or_covered():
     env, logic, clk = make()
     env.on_desktop = False
