@@ -29,7 +29,7 @@ def asset(name: str) -> I.IconAsset:
 
 # ------------------------------------------------------------------ pure
 def test_box_shape_params_match_the_prototype_badge():
-    s = ShapeParams(asset("rounded_square"))
+    s = ShapeParams(asset("rounded_square"), look="proto")
     assert s.kind == 0
     assert s.k == pytest.approx(0.88, abs=0.01)           # content -> [-1, 1] world
     assert s.box_r / s.k == pytest.approx(gem.CORNER_RADIUS, abs=0.04)
@@ -38,10 +38,21 @@ def test_box_shape_params_match_the_prototype_badge():
 
 
 def test_sdf_shape_params_scale_the_bevel():
-    folder, holed = ShapeParams(asset("folder")), ShapeParams(asset("holed"))
+    folder, holed = ShapeParams(asset("folder"), look="proto"), ShapeParams(asset("holed"), look="proto")
     assert folder.kind == 1 and holed.kind == 1
     assert 0 < holed.bevel < folder.bevel < gem.BEVEL    # thinner body -> smaller bevel
     assert folder.step < 1.0
+
+
+def test_acrylic_is_thin_with_a_round_rim_and_a_clear_border():
+    s, proto = ShapeParams(asset("rounded_square")), ShapeParams(asset("rounded_square"), look="proto")
+    assert s.look == "acrylic"                              # the default
+    assert s.half_thickness == gem.ACRYLIC_HALF_THICKNESS <= proto.half_thickness / 2
+    assert s.bevel == s.half_thickness                      # fully rounded edge
+    assert s.margin == gem.ACRYLIC_MARGIN >= s.bevel        # the rim lies in the clear border
+    assert proto.margin == 0.0
+    with pytest.raises(ValueError):
+        ShapeParams(asset("rounded_square"), look="brick")
 
 
 def test_force_sdf_switches_kind_only():
@@ -97,9 +108,9 @@ def renderer():
     glw.close()
 
 
-def render(r, a, yaw=0.0, tilt=0.0, size=220, sweep=None, force_sdf=False):
+def render(r, a, yaw=0.0, tilt=0.0, size=220, sweep=None, force_sdf=False, look="proto"):
     from vitrine.renderer.gl import qimage_to_rgba
-    r.set_icon(a, force_sdf=force_sdf)
+    r.set_icon(a, force_sdf=force_sdf, look=look)
     return qimage_to_rgba(r.render(size, yaw, tilt, sweep))
 
 
@@ -173,3 +184,71 @@ def test_folder_has_no_black_holes_on_the_back(renderer):
 def test_gpu_time_is_measured_and_small(renderer):
     render(renderer, asset("folder"), 0.7, 0.2, size=330)
     assert 0.0 < renderer.last_gpu_ms < 4.0
+
+
+# ------------------------------------------------------------------ acrylic look (S4 round 2)
+def flat_icon(rgb=(200, 60, 40)) -> I.IconAsset:
+    img = np.zeros((256, 256, 4), np.uint8)
+    img[30:226, 30:226] = (*rgb, 255)
+    return I.process_icon(I.icon_from_rgba(img), "flat")
+
+
+@pytest.mark.parametrize("name", ["rounded_square", "folder"])
+def test_acrylic_output_is_premultiplied_with_print_and_glass(renderer, name):
+    from vitrine.renderer.object import GLASS_MAX
+    img = render(renderer, asset(name), 0.5, 0.2, look="acrylic")
+    assert (img[..., :3].max(axis=2) <= img[..., 3].astype(int) + 1).all()
+    assert img[110, 110, 3] == 255                          # the print is opaque
+    glass = (img[..., 3] > 0) & (img[..., 3] < 255)
+    assert glass.sum() > 400                                # a visible border of glass
+    # away from the print's antialiased outline, glass never reaches print alpha
+    import cv2
+    near_print = cv2.dilate((img[..., 3] == 255).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    assert img[..., 3][glass & ~near_print].max() <= GLASS_MAX * 255 + 2
+
+
+def test_acrylic_border_is_clear_face_on(renderer):
+    """Just outside the print, the flat border lets the wallpaper through."""
+    img = render(renderer, flat_icon(), 0.0, 0.0, look="acrylic", size=440)
+    row = img[220, 220:]
+    a = row[..., 3].astype(int)
+    edge = int(np.argmax(a < 255))                          # first pixel off the print
+    gap = a[edge + 2: edge + 6]
+    assert gap.max() < 0.25 * 255, a[edge - 2: edge + 14]
+    assert a[edge + 6: edge + 30].max() > 150               # the bright rounded rim further out
+
+
+def test_acrylic_print_keeps_the_icon_colours(renderer):
+    """The icon reads as itself: an even light, no highlight or glint band on it."""
+    from vitrine.renderer.gl import qimage_to_rgba  # noqa: F401
+    a = flat_icon()
+    want = np.array([200, 60, 40])
+    for yaw, tilt, sweep in ((0.0, 0.2, None), (0.5, 0.22, None), (0.3, 0.2, 0.0), (0.3, 0.2, 0.4)):
+        img = render(renderer, a, yaw, tilt, sweep=sweep, look="acrylic").astype(int)
+        print_px = img[img[..., 3] == 255][..., :3]
+        assert len(print_px) > 4000
+        assert np.percentile(np.abs(print_px - want).max(axis=1), 95) < 40, (yaw, sweep)
+    # the prototype look washes the same icon out far more
+    img = render(renderer, a, 0.3, 0.2, sweep=0.0).astype(int)
+    print_px = img[img[..., 3] == 255][..., :3]
+    assert np.percentile(np.abs(print_px - want).max(axis=1), 95) > 60
+
+
+def test_acrylic_is_thin_edge_on(renderer):
+    width = lambda im: (im[..., 3] > 40).any(axis=0).sum()       # noqa: E731
+    a = asset("rounded_square")
+    thin = width(render(renderer, a, math.pi / 2, 0.0, look="acrylic"))
+    thick = width(render(renderer, a, math.pi / 2, 0.0))
+    assert thin < 0.65 * thick, (thin, thick)
+
+
+def test_acrylic_distance_field_matches_the_box_and_keeps_notches(renderer):
+    a = asset("rounded_square")
+    for yaw, tilt in ((0.0, 0.0), (0.9, 0.2)):
+        box = render(renderer, a, yaw, tilt, look="acrylic").astype(int)
+        sdf = render(renderer, a, yaw, tilt, force_sdf=True, look="acrylic").astype(int)
+        assert np.abs(box - sdf).mean() < 1.5
+    # nothing outside the plate: no stray slivers beyond the texture square
+    img = render(renderer, asset("folder"), 0.0, 0.0, look="acrylic")
+    cols = np.nonzero(img[..., 3].max(axis=0) > 0)[0]
+    assert cols.max() - cols.min() < 200 and (np.diff(cols) == 1).all()

@@ -13,7 +13,7 @@ from vitrine import icons as I
 from vitrine.desktop import Rect
 from vitrine.overlay import stage_geometry
 from vitrine.renderer import timeline as T
-from vitrine.renderer.gem_scene import (GlintTracker, SceneGeometry, backdrop_for_luminance, gem_center,
+from vitrine.renderer.gem_scene import (GLINT_GAIN, GlintTracker, SceneGeometry, backdrop_for_luminance, gem_center,
                                         label_position, layer_luminance, peak)
 from vitrine.renderer.timeline import GemTimeline
 from vitrine.stage import scene_geometry
@@ -125,6 +125,16 @@ def test_peak_finds_the_brightest_highlight():
     assert abs(x - 20) <= 2 and abs(y - 90) <= 2
 
 
+def test_acrylic_glint_ignores_the_print():
+    """A white page icon is the brightest thing on the layer, but the star belongs on the rim."""
+    lay = spot_layer([(70, 30, 255)])                             # opaque: print
+    lay[85:95, 15:25, 3] = 200                                    # a glass spot, bright for glass
+    lay[85:95, 15:25, :3] = 200
+    raw, smooth = layer_luminance(lay, glass_only=True)
+    x, y, m = peak(smooth, raw)
+    assert abs(x - 20) <= 4 and abs(y - 90) <= 4 and m > 0.8
+
+
 def run_tracker(layers, fx=1.0, k=1.0):
     tr = GlintTracker()
     out = []
@@ -164,7 +174,7 @@ def test_glint_strength_ramps_and_obeys_fx():
     a = spot_layer([(70, 30, 255)])
     _, out = run_tracker([a] * 30)
     ints = [0 if o is None else o[3] for o in out]
-    assert max(np.diff(ints)) < 0.3 and ints[-1] > 1.0            # fades in over several frames
+    assert max(np.diff(ints)) < 0.3 and ints[-1] > 0.8 * GLINT_GAIN   # fades in over several frames
     _, out = run_tracker([a] * 30, fx=0.0)
     assert all(o is None for o in out)
     _, out = run_tracker([spot_layer([(70, 30, 170)])] * 30)      # nothing bright enough
@@ -274,3 +284,26 @@ def test_frame_cost(scene):
     scene.render(tl.frame(2.0), GEO, 1.0, measure=True)
     scene.render(tl.frame(2.02), GEO, 1.0, measure=True)
     assert 0 < scene.last_gpu_ms < 4.0
+
+
+def test_effects_barely_touch_the_printed_icon(scene):
+    """S4 round 2: bloom, sparkles and the glint stay off the icon face, so
+    turning effects from 0 to 100 % hardly changes the icon itself, while the
+    stage around it changes a lot."""
+    from vitrine.renderer.gl import qimage_to_rgba
+    diffs_on, diffs_off = [], []
+    for t in (1.3, 2.2, 2.62, 3.1):
+        imgs = {fx: render(scene, t, fx).astype(np.float32) for fx in (0.0, 1.0)}
+        lay = qimage_to_rgba(scene.object.layer_image())          # layer of the fx = 1 frame
+        L = lay.shape[0]
+        tl = GemTimeline()
+        tl.start(0.0)
+        gx, gy = gem_center(tl.frame(t, 1.0), GEO)
+        left, top = int(round(gx - L / 2)), int(round(gy - L / 2))
+        on = np.zeros(imgs[0.0].shape[:2], bool)
+        on[top:top + L, left:left + L] = lay[..., 3] == 255
+        d = np.abs(imgs[1.0] - imgs[0.0])[..., :3].max(axis=2)
+        diffs_on.append(np.percentile(d[on], 95))
+        diffs_off.append(d[~on].mean())
+    assert max(diffs_on) < 40, diffs_on
+    assert min(diffs_off) > 8, diffs_off

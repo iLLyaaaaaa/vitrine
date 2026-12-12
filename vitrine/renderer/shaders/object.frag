@@ -4,6 +4,16 @@
 // World space: the icon's content spans [-1, 1] in x/y (+y up), thickness in z,
 // camera on +z at distance u_camd looking at the origin.
 // Icon space (S2): the 256 px image spans [-1, 1], +y DOWN; q = (x, -y) * u_k.
+//
+// Two looks (u_look):
+//   0 prototype: a thick metal-rimmed badge, the icon lit like the rest of it.
+//   1 acrylic:   a thin clear plaque. The icon is printed on the flat face and
+//                lit softly and evenly so it stays readable; around it a clear
+//                border (u_margin) with a fully rounded rim carries all the
+//                shine: reflections, the key highlight, the glint band and an
+//                edge glow in the icon's own colour, like edge-lit acrylic.
+//                Glass alpha stays <= GLASS_MAX; only the print reaches 1,
+//                so later passes can tell the print from the glass.
 #include "common.glsl"
 
 uniform vec2  u_res;        // target size in px (the 2x layer)
@@ -27,6 +37,11 @@ uniform vec3  u_edge;       // fallback edge colour, linear
 uniform float u_sweep;      // glint band position; < -9 = off
 uniform float u_sweep_gain; // effect strength for the glint band
 uniform float u_zoom;       // object scale in the layer (pop: icon size -> 1)
+uniform int   u_look;       // 0 = prototype badge, 1 = acrylic plaque
+uniform float u_margin;     // clear border around the icon outline, world (acrylic)
+uniform float u_bound;      // bounding sphere radius, world
+
+const float GLASS_MAX = 0.88;   // keep in step with object.GLASS_MAX
 
 out vec4 frag;
 
@@ -63,8 +78,10 @@ float sd_texture(vec2 q) {
     vec2 qc = clamp(q, -0.995, 0.995);
     float out_d = length(q - qc);                  // distance to the texture's square
     float d = sdf_texel_bspline(qc * 0.5 + 0.5);
-    // both terms are lower bounds of the true distance outside the square
-    return out_d > 0.0 ? max(out_d, d - out_d) : d;
+    // Outside the square: the shape lies inside it, so for any shape point s,
+    // |q - s|^2 >= |q - qc|^2 + |qc - s|^2 (qc is q's projection on the square).
+    // A tight lower bound, safe to march and to offset (the acrylic margin).
+    return out_d > 0.0 ? sqrt(out_d * out_d + sq(max(d, 0.0))) : d;
 }
 
 float sd2(vec2 q) {
@@ -76,7 +93,7 @@ float sd2(vec2 q) {
 // rounded with radius u_eb (same as the prototype's rounded box formula).
 float map(vec3 p) {
     vec2 q = vec2(p.x, -p.y) * u_k;
-    float d2 = sd2(q) / u_k;
+    float d2 = sd2(q) / u_k - u_margin;
     vec2 w = vec2(d2 + u_eb, abs(p.z) - (u_ht - u_eb));
     return min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - u_eb;
 }
@@ -90,10 +107,10 @@ vec3 calc_normal(vec3 p) {
 
 vec4 icon_tex(vec2 uv) { return texture(u_icon, clamp(uv, 0.0, 1.0)); }
 
-// Colour just inside the outline, for the metal sides.
+// Colour just inside the icon's outline, for the metal sides / the glowing rim.
 vec3 edge_colour(vec3 p, vec2 uvf) {
     vec2 uv;
-    if (u_kind == 0) {
+    if (u_kind == 0 && u_look == 0) {
         vec2 c = u_box.xy * 0.5 + 0.5;            // shrink toward the centre (prototype)
         uv = c + (uvf - c) * 0.92;
     } else {                                       // step inward along the outline normal
@@ -101,7 +118,7 @@ vec3 edge_colour(vec3 p, vec2 uvf) {
         const float e = 0.01;
         vec2 g = vec2(sd2(q + vec2(e, 0.0)) - sd2(q - vec2(e, 0.0)),
                       sd2(q + vec2(0.0, e)) - sd2(q - vec2(0.0, e)));
-        q -= normalize(g + 1e-6) * 0.08;
+        q -= normalize(g + 1e-6) * (0.08 + u_margin * u_k);
         uv = q * 0.5 + 0.5;
     }
     vec4 t = icon_tex(uv);
@@ -124,7 +141,7 @@ void main() {
 
     // bounding sphere
     float b = dot(o, d);
-    float disc = b * b - (dot(o, o) - 1.45 * 1.45);
+    float disc = b * b - (dot(o, o) - u_bound * u_bound);
     if (disc <= 0.0) discard;
     float root = sqrt(disc);
     float t = -b - root, tmax = -b + root;
@@ -165,6 +182,37 @@ void main() {
 
     float F = 0.05 + 0.95 * pow(1.0 - nv, 5.0);
     vec3 E = env(r_w);
+    float band = 0.0;
+    if (u_sweep > -9.0) {                                      // diagonal glint band
+        float s = p.x * 0.7 + p.y * 0.7;
+        band = (exp(-sq((s - u_sweep) / 0.14)) * 1.6 +
+                exp(-sq((s - u_sweep - 0.3) / 0.04)) * 1.2) * u_sweep_gain;
+    }
+
+    if (u_look == 1) {
+        // -- the print: icon colours as they are, a soft even light, a faint gloss
+        float pa = wf * tf.a + wb * tb.a;
+        vec3 prem = wf * tf.rgb + wb * tb.rgb * 0.85;           // the back is seen through the plate
+        vec3 ink = prem / max(pa, 1e-4);
+        float lit_p = 0.90 + 0.10 * diff + 0.05 * diff2;
+        ink = ink * lit_p + F * 0.25 * E + spec * 0.15 + band * 0.025;
+        vec3 ink_s = lin2srgb(ink);
+        // -- the glass: reflections, highlight, coloured edge glow, the band
+        float Fg = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+        // flat glass seen face-on is nearly invisible; the rounded rim shines
+        vec3 glass = E * Fg * (0.25 + 1.05 * ws) + spec * 2.6
+                   + edge * (0.008 + ws * (0.55 + 0.65 * diff))
+                   + vec3(0.60, 0.75, 0.95) * 0.30 * ws * (0.35 + diff)
+                   + band * (0.45 + 0.55 * ws);
+        vec3 glass_s = min(lin2srgb(tonemap(glass)), vec3(GLASS_MAX));
+        // low alpha: the glass adds light and barely hides what is behind it
+        float ga = clamp(0.03 + 0.10 * ws + 0.55 * Fg, 0.0, GLASS_MAX);
+        ga = max(ga, max(glass_s.r, max(glass_s.g, glass_s.b)));
+        // print over glass (premultiplied, sRGB)
+        frag = vec4(ink_s * pa + glass_s * (1.0 - pa), pa + ga * (1.0 - pa));
+        return;
+    }
+
     float lit = 0.30 + 0.95 * diff + 0.25 * diff2;
     vec3 front = tf.rgb * lit + tf.rgb * 0.12 + F * 0.9 * E + spec * 2.0;
     vec3 back = tb.rgb * 0.75 * lit + F * 0.9 * E + spec * 2.0;
@@ -172,11 +220,6 @@ void main() {
     vec3 side = metal * E * (0.35 + 0.65 * F) * 1.1 + edge * (0.10 + 0.35 * diff) + spec * 3.0;
     vec3 c = front * wf + back * wb + side * ws;
 
-    if (u_sweep > -9.0) {                                      // diagonal glint across the faces
-        float s = p.x * 0.7 + p.y * 0.7;
-        float band = exp(-sq((s - u_sweep) / 0.14)) * 1.6 +
-                     exp(-sq((s - u_sweep - 0.3) / 0.04)) * 1.2;
-        c += band * (wf + wb) * u_sweep_gain;
-    }
+    c += band * (wf + wb);
     frag = vec4(lin2srgb(tonemap(c)), 1.0);                   // opaque hit: premultiplied == straight
 }

@@ -131,7 +131,7 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = "thumbnail" if asset.thumbnail else ("icon + name plate" if asset.wants_label else "icon")
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name plate" if asset.wants_label else "")
         return f"{asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px"
 
     def hide(self) -> None:

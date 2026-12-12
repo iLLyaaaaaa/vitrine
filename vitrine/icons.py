@@ -38,7 +38,7 @@ SIIGBF_BIGGERSIZEOK = 0x01
 SIIGBF_ICONONLY = 0x04
 SIIGBF_THUMBNAILONLY = 0x08
 
-# what kind of desktop item: decides thumbnail vs icon and the name plate
+# what kind of desktop item: decides thumbnail vs icon (and, with has_generic_icon, the name plate)
 APP_EXTENSIONS = {".lnk", ".url", ".exe", ".appref-ms", ".msc", ".bat", ".cmd", ".com", ".scr", ".pif"}
 THUMB_CATEGORIES = ("folder", "document")
 SAME_AS_ICON = 4.0     # mean |difference| (0-255) below which a folder "thumbnail" is just its icon
@@ -152,6 +152,43 @@ def item_category(parsing_name: str) -> str:
     if os.path.splitext(parsing_name)[1].lower() in APP_EXTENSIONS:
         return "app"
     return "document"
+
+
+def shortcut_target(path: str) -> tuple[str, bool] | None:
+    """(target path, has its own icon) of a .lnk, or None if it cannot be read."""
+    try:
+        import pythoncom
+        from win32com.shell import shell
+        link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER,
+                                          shell.IID_IShellLink)
+        link.QueryInterface(pythoncom.IID_IPersistFile).Load(path, 0)
+        target = os.path.expandvars(link.GetPath(shell.SLGP_RAWPATH)[0] or "")
+        icon_file = link.GetIconLocation()[0]
+    except Exception:
+        log.debug("cannot read shortcut %r", path, exc_info=True)
+        return None
+    return target, bool(icon_file)
+
+
+def has_generic_icon(parsing_name: str, category: str) -> bool:
+    """True when the item wears a system file-type icon (folder, .txt, .docx, .pdf...)
+    or a thumbnail rather than an icon of its own, so its name is what tells it apart.
+
+    Folders and documents always do; apps and virtual items (This PC, Recycle
+    Bin) have their own icons. A shortcut counts by its target: one to a folder
+    or a document, without a custom icon, looks just like that folder or document.
+    """
+    if category in THUMB_CATEGORIES:
+        return True
+    if category != "app" or os.path.splitext(parsing_name)[1].lower() != ".lnk":
+        return False
+    hit = shortcut_target(parsing_name)
+    if hit is None:
+        return False
+    target, own_icon = hit
+    if own_icon or not target:
+        return False
+    return item_category(target) in THUMB_CATEGORIES
 
 
 def _get_image(parsing_name: str, size: int, flags: int) -> IconImage:
@@ -475,11 +512,14 @@ class IconAsset:
     fetch_ms: float = 0.0
     category: str = "app"             # see item_category()
     thumbnail: bool = False           # rgba is the item's thumbnail, not its icon
+    generic: bool = False             # see has_generic_icon()
 
     @property
     def wants_label(self) -> bool:
-        """Folders and documents without a thumbnail all look alike: show their name."""
-        return self.category in THUMB_CATEGORIES and not self.thumbnail
+        """Folders, documents and shortcuts to them: system icons or thumbnails, which
+        say little about which item it is, so the name plate does. With or without
+        a thumbnail (a photo or a page preview is not its name either)."""
+        return self.generic
 
     @property
     def small_source(self) -> bool:
@@ -576,6 +616,7 @@ class IconLibrary:
     category_fn: Callable[[str], str] = field(default=lambda p: item_category(p))
     thumb_fn: Callable[[str, str], IconImage | None] = field(
         default=lambda p, cat: fetch_thumbnail(p, cat, ICON_SIZE))
+    generic_fn: Callable[[str, str], bool] = field(default=lambda p, cat: has_generic_icon(p, cat))
 
     def __post_init__(self):
         self._by_name: dict[str, list[ShellEntry]] | None = None
@@ -624,5 +665,10 @@ class IconLibrary:
         asset = process_icon(img, entry.display_name)
         asset.fetch_ms = fetch_ms
         asset.category, asset.thumbnail = category, thumbnail
+        try:
+            asset.generic = bool(self.generic_fn(entry.parsing_name, category))
+        except Exception:
+            log.debug("generic-icon check failed for %r", name, exc_info=True)
+            asset.generic = category in THUMB_CATEGORIES
         self.cache.put(key, asset)
         return asset

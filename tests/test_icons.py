@@ -5,6 +5,7 @@ Sample PNGs live in tests/fixtures (regenerate with make_shapes.py).
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -221,7 +222,7 @@ def test_folders_and_documents_use_their_thumbnail():
     lib = sh.library(category=lambda p: cats[p.rsplit("\\", 1)[-1]], thumb=thumb)
     pics, doc, app = lib.get("pics"), lib.get("doc"), lib.get("app")
     assert asked == [("pics", "folder"), ("doc", "document")]   # apps never ask for thumbnails
-    assert pics.thumbnail and pics.category == "folder" and not pics.wants_label
+    assert pics.thumbnail and pics.category == "folder" and pics.wants_label   # thumbnails get the name too
     assert pics.kind == "sdf"                                   # the folder-shaped thumbnail, not the square icon
     assert not doc.thumbnail and doc.wants_label                # no thumbnail -> name plate
     assert not app.thumbnail and not app.wants_label
@@ -328,3 +329,37 @@ def test_real_desktop_icon_through_the_library():
     t0 = time.perf_counter()
     assert lib.get(name) is a
     assert (time.perf_counter() - t0) * 1000 < 1.0
+
+
+def test_name_plate_for_generic_icons_only(tmp_path):
+    """Folders and documents (system icons, thumbnails) get a plate; apps do not;
+    a shortcut goes by its target unless it carries its own icon."""
+    (tmp_path / "dir").mkdir()
+    assert I.has_generic_icon(str(tmp_path / "dir"), "folder")
+    assert I.has_generic_icon(str(tmp_path / "a.pdf"), "document")
+    assert not I.has_generic_icon(str(tmp_path / "x.exe"), "app")
+    assert not I.has_generic_icon("::{645FF040-5081-101B-9F08-00AA002F954E}", "virtual")
+    targets = {"to_dir.lnk": (str(tmp_path / "dir"), False), "to_doc.lnk": (str(tmp_path / "n.txt"), False),
+               "to_app.lnk": (r"C:\Program Files\x\x.exe", False),
+               "styled.lnk": (str(tmp_path / "dir"), True), "broken.lnk": None}
+    orig = I.shortcut_target
+    I.shortcut_target = lambda p: targets[os.path.basename(p)]
+    try:
+        got = {n: I.has_generic_icon(str(tmp_path / n), "app") for n in targets}
+    finally:
+        I.shortcut_target = orig
+    assert got == {"to_dir.lnk": True, "to_doc.lnk": True, "to_app.lnk": False,
+                   "styled.lnk": False, "broken.lnk": False}
+
+
+def test_real_shortcut_is_read(tmp_path):
+    import pythoncom
+    from win32com.shell import shell
+    (tmp_path / "dir").mkdir()
+    link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER,
+                                      shell.IID_IShellLink)
+    link.SetPath(str(tmp_path / "dir"))
+    lnk = str(tmp_path / "to_dir.lnk")
+    link.QueryInterface(pythoncom.IID_IPersistFile).Save(lnk, 0)
+    assert I.shortcut_target(lnk) == (str(tmp_path / "dir"), False)
+    assert I.has_generic_icon(lnk, I.item_category(lnk))

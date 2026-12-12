@@ -24,6 +24,7 @@ log = logging.getLogger("vitrine.renderer")
 VW = 1.75          # half view width at the object plane (world units), prototype
 CAMD = 6.0         # camera distance, prototype
 SUPERSAMPLE = 2
+GLASS_MAX = 0.88   # acrylic: glass alpha never exceeds this, the print reaches 1 (object.frag)
 
 
 def srgb_to_linear(c: np.ndarray) -> np.ndarray:
@@ -42,8 +43,11 @@ def icon_texture_data(rgba: np.ndarray) -> np.ndarray:
 class ShapeParams:
     """Uniform values that describe one icon's shape (pure; testable without GL)."""
 
-    def __init__(self, asset: icons.IconAsset, half_thickness: float = gem.HALF_THICKNESS,
-                 bevel: float = gem.BEVEL, force_sdf: bool = False) -> None:
+    def __init__(self, asset: icons.IconAsset, half_thickness: float | None = None,
+                 bevel: float = gem.BEVEL, force_sdf: bool = False, look: str = "acrylic") -> None:
+        if look not in gem.LOOKS:
+            raise ValueError(f"unknown look {look!r}")
+        self.look = look
         box = asset.box or icons.RoundedBox(0.0, 0.0, 0.88, 0.88, 0.3)
         self.kind = 1 if (asset.kind == "sdf" or force_sdf) else 0
         self.box = (box.cx, box.cy, box.hx, box.hy)
@@ -52,15 +56,26 @@ class ShapeParams:
         self.k = max(box.hx, box.hy)
         # bevel scales with the shape's deepest inside distance (plan 3.2, S2 note)
         inscribed = asset.inscribed if asset.inscribed > 0 else min(box.hx, box.hy)
-        self.bevel = bevel * min(1.0, inscribed / self.k)
-        self.half_thickness = half_thickness
+        if look == "proto":
+            self.half_thickness = gem.HALF_THICKNESS if half_thickness is None else half_thickness
+            self.bevel = bevel * min(1.0, inscribed / self.k)
+            self.margin = 0.0
+            self.bound = 1.45
+        else:
+            # a fully rounded rim; the clear border keeps even thin parts at
+            # least 2 x margin wide, so the rim always fits
+            self.half_thickness = gem.ACRYLIC_HALF_THICKNESS if half_thickness is None else half_thickness
+            self.bevel = self.half_thickness
+            self.margin = gem.ACRYLIC_MARGIN
+            self.bound = 1.45 + 1.5 * self.margin
         self.step = 1.0 if self.kind == 0 else 0.9
         self.edge = tuple(float(x) for x in srgb_to_linear(np.array(asset.edge_rgb)))
 
 
 class ObjectRenderer:
-    def __init__(self, glw: G.OffscreenGL) -> None:
+    def __init__(self, glw: G.OffscreenGL, look: str = "acrylic") -> None:
         self.glw = glw
+        self.look = look
         glw.make_current()
         self.gl = glw.gl
         self.obj_prog = G.build_program("fullscreen.vert", "object.frag")
@@ -77,10 +92,10 @@ class ObjectRenderer:
         self._dummy_sdf = G.float_texture(np.ones((1, 1), np.float32))
 
     # ------------------------------------------------------------ icon
-    def set_icon(self, asset: icons.IconAsset, force_sdf: bool = False) -> None:
+    def set_icon(self, asset: icons.IconAsset, force_sdf: bool = False, look: str | None = None) -> None:
         self.glw.make_current()
         self._free_icon()
-        self.shape = ShapeParams(asset, force_sdf=force_sdf)
+        self.shape = ShapeParams(asset, force_sdf=force_sdf, look=look or self.look)
         self.icon_tex = G.float_texture(icon_texture_data(asset.rgba), mipmaps=True)
         if self.shape.kind == 1:
             field = asset.sdf if asset.sdf is not None else \
@@ -137,9 +152,11 @@ class ObjectRenderer:
                           ("u_box_r", s.box_r), ("u_k", s.k), ("u_ht", s.half_thickness),
                           ("u_eb", s.bevel), ("u_step", s.step),
                           ("u_sweep", -10.0 if sweep is None else sweep),
-                          ("u_sweep_gain", sweep_gain), ("u_zoom", max(zoom, 1e-3))):
+                          ("u_sweep_gain", sweep_gain), ("u_zoom", max(zoom, 1e-3)),
+                          ("u_margin", s.margin), ("u_bound", s.bound)):
             p.setUniformValue1f(name, float(val))
         p.setUniformValue1i("u_kind", s.kind)
+        p.setUniformValue1i("u_look", 0 if s.look == "proto" else 1)
         p.setUniformValue("u_box", *[float(x) for x in s.box])
         p.setUniformValue("u_edge", *s.edge)
         self.icon_tex.bind(0)

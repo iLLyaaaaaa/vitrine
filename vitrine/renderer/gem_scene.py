@@ -23,7 +23,7 @@ from PySide6.QtGui import QImage
 
 from .. import icons
 from . import gl as G
-from .object import ObjectRenderer
+from .object import GLASS_MAX, ObjectRenderer
 from .timeline import LAYER_PX, GemFrame, Star
 
 GL_BLEND = 0x0BE2
@@ -36,6 +36,11 @@ GL_CLAMP_TO_EDGE = 0x812F
 MAX_STARS = 40
 
 GLINT_LUM = 0.75          # prototype: glint when the brightest rim spot passes this
+GLINT_GAIN = 1.0          # peak glint strength (prototype 1.4; S4 round 2: less light over the icon)
+GLINT_SIZE = (4, 14)      # proto px: size = a + b * strength (prototype 4 + 20)
+PRINT_ALPHA = 0.9         # acrylic layer: alpha above this is the printed icon, below is glass
+BLOOM_ON_PRINT = 0.15     # how much bloom may fall on the printed icon
+SPARKS_ON_PRINT = 0.35    # how much of a front sparkle / the glint shows over it
 
 
 def backdrop_for_luminance(lum: float) -> float:
@@ -66,16 +71,23 @@ def gem_center(frame: GemFrame, geo: SceneGeometry) -> tuple[float, float]:
     return ix + (ox - ix) * frame.s, iy + (oy - iy) * frame.s + frame.bob * geo.f
 
 
-def layer_luminance(layer: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def layer_luminance(layer: np.ndarray, glass_only: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """(raw, smoothed) brightness of an object layer on every 2nd pixel.
 
     lum = mean(premultiplied rgb) * alpha (the prototype's measure), 0..1.
+    `glass_only` (acrylic look): the printed icon (alpha > PRINT_ALPHA) never
+    glints, so the star sits on the rim; glass brightness is rescaled from its
+    0..GLASS_MAX range to 0..1.
     The smoothed map (Gaussian, ~4 px) has one broad peak per highlight
     instead of a speckle of single bright pixels, so its maximum moves
     smoothly as the object turns.
     """
     sub = layer[::2, ::2]
-    raw = (sub[..., :3].sum(axis=2, dtype=np.uint32) * sub[..., 3]).astype(np.float32) / (3 * 255 * 255)
+    if glass_only:
+        rgb = sub[..., :3].sum(axis=2, dtype=np.uint32).astype(np.float32) / (3 * 255 * GLASS_MAX)
+        raw = np.where(sub[..., 3] > PRINT_ALPHA * 255, 0.0, rgb).astype(np.float32)
+    else:
+        raw = (sub[..., :3].sum(axis=2, dtype=np.uint32) * sub[..., 3]).astype(np.float32) / (3 * 255 * 255)
     return raw, cv2.GaussianBlur(raw, (0, 0), 2.0)
 
 
@@ -120,7 +132,8 @@ class GlintTracker:
     NEAR = 14.0         # proto px: "the same highlight" radius
     GONE = 0.03         # below this strength the glint may move
 
-    def __init__(self) -> None:
+    def __init__(self, glass_only: bool = False) -> None:
+        self.glass_only = glass_only
         self.reset()
 
     def reset(self) -> None:
@@ -143,7 +156,7 @@ class GlintTracker:
         self.t = t
         target, cand = 0.0, None
         if layer is not None and k > 0.6 and fx > 0:
-            raw, smooth = layer_luminance(layer)
+            raw, smooth = layer_luminance(layer, self.glass_only)
             thr = GLINT_LUM + 0.2 * (1.0 - fx)        # weaker effects -> rarer glints
             gx, gy, gm = peak(smooth, raw)
             cand = (gx, gy, gm)
@@ -152,8 +165,8 @@ class GlintTracker:
                 if lm >= self.STAY * gm:
                     cand = (lx, ly, lm)
             g = max(0.0, (cand[2] - thr) / (1.0 - thr))
-            target = 1.4 * g * k * fx
-            size_target = (4 + 20 * g) * f
+            target = GLINT_GAIN * g * k * fx
+            size_target = (GLINT_SIZE[0] + GLINT_SIZE[1] * g) * f
         if cand is not None and target > 0:
             far = self.x is None or math.hypot(cand[0] - self.x, cand[1] - self.y) > self.NEAR * f
             if far and self.inten > self.GONE:
@@ -240,7 +253,7 @@ class GemScene:
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.last_gpu_ms = 0.0
         self.glint: Star | None = None
-        self.tracker = GlintTracker()
+        self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
         self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
         self._label = None                           # (texture, w, h) of the name plate
 
@@ -385,21 +398,23 @@ class GemScene:
         self.tri.draw()
         b.release()
 
-        # -- front sparkles + glint
+        # -- front sparkles + glint (dimmed over the printed icon)
         g.glViewport(0, 0, W, H)
+        mask = (obj_tex, left, H - (top + L), L) if self.object.look == "acrylic" else None
         if front:
             self._glow_blend()
             p = self.fx_front
             p.bind()
             self._common(p, geo, fx)
+            self._set_mask(p, mask, W, H, SPARKS_ON_PRINT)
             self._stars(p, front)
             self.tri.draw()
             p.release()
         self.S.release()
 
-        # -- bloom
+        # -- bloom (kept off the printed icon: acrylic look)
         if fx > 0:
-            self._bloom(W, H, f, fx)
+            self._bloom(W, H, f, fx, mask)
 
         # -- name plate (after the bloom: text stays crisp)
         if self._label is not None and frame.k > 0:
@@ -437,11 +452,27 @@ class GemScene:
         self._prev_layer = G.qimage_to_rgba(self.object.layer_image()) if frame.k > 0.6 and fx > 0 else None
         return img
 
-    def _pass(self, target, w, h, mode, src, texel, direction=(0.0, 0.0), sigma=1.0) -> None:
+    def _set_mask(self, p, mask, W: int, H: int, on_print: float = BLOOM_ON_PRINT) -> None:
+        """Object layer as a print mask (print_mask.glsl; None: no mask)."""
+        p.setUniformValue("u_win", float(W), float(H))
+        p.setUniformValue1f("u_on_print", on_print)
+        if mask is None:
+            p.setUniformValue1i("u_mask_on", 0)
+            return
+        tex, x0, y0, size = mask
+        self._bind_tex(2, tex)
+        p.setUniformValue1i("u_obj", 2)
+        p.setUniformValue1i("u_mask_on", 1)
+        p.setUniformValue("u_obj_rect", float(x0), float(y0), float(size))
+        p.setUniformValue1f("u_print_alpha", PRINT_ALPHA)
+
+    def _pass(self, target, w, h, mode, src, texel, direction=(0.0, 0.0), sigma=1.0, mask=None,
+              win=(1, 1)) -> None:
         g, p = self.gl, self.bloom
         target.bind()
         g.glViewport(0, 0, w, h)
         p.bind()
+        self._set_mask(p, mask, *win)
         self._bind_tex(0, src)
         p.setUniformValue1i("u_src", 0)
         p.setUniformValue1i("u_mode", mode)
@@ -452,7 +483,7 @@ class GemScene:
         p.release()
         target.release()
 
-    def _bloom(self, W: int, H: int, f: float, fx: float) -> None:
+    def _bloom(self, W: int, H: int, f: float, fx: float, mask=None) -> None:
         g = self.gl
         g.glDisable(GL_BLEND)
         w2, h2 = self.H1a.width(), self.H1a.height()
@@ -460,7 +491,7 @@ class GemScene:
         t1 = (1.0 / w2, 1.0 / h2)
         t4 = (1.0 / w4, 1.0 / h4)
         # bright pass at half size, then blur 5 px (full-size px) -> b1
-        self._pass(self.H1a, w2, h2, 0, self.S.texture(), (1.0 / W, 1.0 / H))
+        self._pass(self.H1a, w2, h2, 0, self.S.texture(), (1.0 / W, 1.0 / H), mask=mask, win=(W, H))
         s1 = max(0.5, 5.0 * f / 2)
         self._pass(self.H1b, w2, h2, 1, self.H1a.texture(), t1, (1, 0), s1)
         self._pass(self.H1a, w2, h2, 1, self.H1b.texture(), t1, (0, 1), s1)
@@ -475,6 +506,7 @@ class GemScene:
         self._glow_blend()
         p = self.bloom
         p.bind()
+        self._set_mask(p, mask, W, H)
         self._bind_tex(0, self.H1a.texture())
         self._bind_tex(1, self.Qa.texture())
         p.setUniformValue1i("u_src", 0)
