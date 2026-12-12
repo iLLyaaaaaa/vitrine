@@ -34,7 +34,7 @@ GL_TEXTURE_WRAP_S = 0x2802
 GL_TEXTURE_WRAP_T = 0x2803
 GL_LINEAR = 0x2601
 GL_CLAMP_TO_EDGE = 0x812F
-MAX_STARS = 40
+MAX_STARS = 64              # keep in step with fx_common.glsl
 
 GLINT_LUM = 0.75          # prototype: glint when the brightest rim spot passes this
 GLINT_GAIN = 1.0          # peak glint strength (prototype 1.4; S4 round 2: less light over the icon)
@@ -187,14 +187,14 @@ class GlintTracker:
         return self.x, self.y, self.size, self.inten
 
 
-class GemScene:
+class StageScene:
+    """What every style's scene shares: render targets, blending, the star
+    uniforms, bloom and the finishing pass (S5: split out of GemScene)."""
+
     def __init__(self, glw: G.OffscreenGL) -> None:
         self.glw = glw
         glw.make_current()
         self.gl = glw.gl
-        self.object = ObjectRenderer(glw)
-        self.fx_back = G.build_program("fullscreen.vert", "fx_back.frag")
-        self.fx_front = G.build_program("fullscreen.vert", "fx_front.frag")
         self.blit = G.build_program("fullscreen.vert", "blit.frag")
         self.bloom = G.build_program("fullscreen.vert", "bloom.frag")
         self.finish = G.build_program("fullscreen.vert", "finish.frag")
@@ -203,23 +203,27 @@ class GemScene:
         self._size = (0, 0)
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.last_gpu_ms = 0.0
-        self.glint: Star | None = None
-        self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
-        self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
-        # load the fonts now (CJK fallback takes ~0.1 s), not on the first hover
-        warm = np.zeros((64, 64, 4), np.uint8)
-        warm[4:60, 4:60] = 255
-        make_label("文档 Aa.txt", warm)
 
-    def set_icon(self, asset: icons.IconAsset) -> None:
-        """The object for `asset`; items with generic icons get their name
-        printed on the front (name_label)."""
-        label = None
-        if asset.wants_label and asset.name:
-            label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
-        self.object.set_icon(asset, label=label)
-        self._prev_layer = None
-        self.tracker.reset()
+    def _finish_image(self, W: int, H: int) -> QImage:
+        """S -> F with alpha lifted to the brightest channel; read back."""
+        g = self.gl
+        g.glDisable(GL_BLEND)
+        self.F.bind()
+        g.glViewport(0, 0, W, H)
+        p = self.finish
+        p.bind()
+        self._bind_tex(0, self.S.texture())
+        p.setUniformValue1i("u_src", 0)
+        self.tri.draw()
+        p.release()
+        self.F.release()
+        return self.F.toImage(True)
+
+    def _close_common(self) -> None:
+        self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
+        self.blit = self.bloom = self.finish = None
+        self.tri.vao.destroy()
+        self.timer.q.destroy()
 
     def _glow_blend(self) -> None:
         """Glow layers: colour adds (prototype), alpha composites "over"."""
@@ -271,6 +275,97 @@ class GemScene:
         col = np.array([s.col for s in stars], np.float32)
         self.gl.glUniform4fv(p.uniformLocation("u_star"), len(stars), pos.ravel())
         self.gl.glUniform3fv(p.uniformLocation("u_star_col"), len(stars), col.ravel())
+
+    def _set_mask(self, p, mask, W: int, H: int, on_print: float = BLOOM_ON_PRINT) -> None:
+        """Object layer as a print mask (print_mask.glsl; None: no mask)."""
+        p.setUniformValue("u_win", float(W), float(H))
+        p.setUniformValue1f("u_on_print", on_print)
+        if mask is None:
+            p.setUniformValue1i("u_mask_on", 0)
+            return
+        tex, x0, y0, size = mask
+        self._bind_tex(2, tex)
+        p.setUniformValue1i("u_obj", 2)
+        p.setUniformValue1i("u_mask_on", 1)
+        p.setUniformValue("u_obj_rect", float(x0), float(y0), float(size))
+        p.setUniformValue1f("u_print_alpha", PRINT_ALPHA)
+
+    def _pass(self, target, w, h, mode, src, texel, direction=(0.0, 0.0), sigma=1.0, mask=None,
+              win=(1, 1)) -> None:
+        g, p = self.gl, self.bloom
+        target.bind()
+        g.glViewport(0, 0, w, h)
+        p.bind()
+        self._set_mask(p, mask, *win)
+        self._bind_tex(0, src)
+        p.setUniformValue1i("u_src", 0)
+        p.setUniformValue1i("u_mode", mode)
+        p.setUniformValue("u_texel", float(texel[0]), float(texel[1]))
+        p.setUniformValue("u_dir", float(direction[0]), float(direction[1]))
+        p.setUniformValue1f("u_sigma", float(sigma))
+        self.tri.draw()
+        p.release()
+        target.release()
+
+    def _bloom(self, W: int, H: int, f: float, fx: float, mask=None) -> None:
+        g = self.gl
+        g.glDisable(GL_BLEND)
+        w2, h2 = self.H1a.width(), self.H1a.height()
+        w4, h4 = self.Qa.width(), self.Qa.height()
+        t1 = (1.0 / w2, 1.0 / h2)
+        t4 = (1.0 / w4, 1.0 / h4)
+        # bright pass at half size, then blur 5 px (full-size px) -> b1
+        self._pass(self.H1a, w2, h2, 0, self.S.texture(), (1.0 / W, 1.0 / H), mask=mask, win=(W, H))
+        s1 = max(0.5, 5.0 * f / 2)
+        self._pass(self.H1b, w2, h2, 1, self.H1a.texture(), t1, (1, 0), s1)
+        self._pass(self.H1a, w2, h2, 1, self.H1b.texture(), t1, (0, 1), s1)
+        # quarter size from b1, blur to ~16 px in total -> b2
+        self._pass(self.Qa, w4, h4, 3, self.H1a.texture(), t1)
+        s2 = max(0.5, math.sqrt(16.0 ** 2 - 5.0 ** 2) * f / 4)
+        self._pass(self.Qb, w4, h4, 1, self.Qa.texture(), t4, (1, 0), s2)
+        self._pass(self.Qa, w4, h4, 1, self.Qb.texture(), t4, (0, 1), s2)
+        # add back onto the stage as a glow layer
+        self.S.bind()
+        g.glViewport(0, 0, W, H)
+        self._glow_blend()
+        p = self.bloom
+        p.bind()
+        self._set_mask(p, mask, W, H)
+        self._bind_tex(0, self.H1a.texture())
+        self._bind_tex(1, self.Qa.texture())
+        p.setUniformValue1i("u_src", 0)
+        p.setUniformValue1i("u_src2", 1)
+        p.setUniformValue1i("u_mode", 2)
+        p.setUniformValue1f("u_gain", float(fx))
+        self.tri.draw()
+        p.release()
+        self.S.release()
+        g.glDisable(GL_BLEND)
+
+
+class GemScene(StageScene):
+    def __init__(self, glw: G.OffscreenGL) -> None:
+        super().__init__(glw)
+        self.object = ObjectRenderer(glw)
+        self.fx_back = G.build_program("fullscreen.vert", "fx_back.frag")
+        self.fx_front = G.build_program("fullscreen.vert", "fx_front.frag")
+        self.glint: Star | None = None
+        self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
+        self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
+        # load the fonts now (CJK fallback takes ~0.1 s), not on the first hover
+        warm = np.zeros((64, 64, 4), np.uint8)
+        warm[4:60, 4:60] = 255
+        make_label("文档 Aa.txt", warm)
+
+    def set_icon(self, asset: icons.IconAsset) -> None:
+        """The object for `asset`; items with generic icons get their name
+        printed on the front (name_label)."""
+        label = None
+        if asset.wants_label and asset.name:
+            label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
+        self.object.set_icon(asset, label=label)
+        self._prev_layer = None
+        self.tracker.reset()
 
     # ------------------------------------------------------------ frame
     def render(self, frame: GemFrame, geo: SceneGeometry, fx: float = 1.0,
@@ -363,95 +458,16 @@ class GemScene:
             self._bloom(W, H, f, fx, mask)
 
         # -- make it valid premultiplied alpha
-        g.glDisable(GL_BLEND)
-        self.F.bind()
-        g.glViewport(0, 0, W, H)
-        p = self.finish
-        p.bind()
-        self._bind_tex(0, self.S.texture())
-        p.setUniformValue1i("u_src", 0)
-        self.tri.draw()
-        p.release()
-        self.F.release()
-
+        img = self._finish_image(W, H)
         if measure:
             self.last_gpu_ms = self.timer.end()
-        img = self.F.toImage(True)
         # keep this frame's object layer for the next frame's glint
         self._prev_layer = G.qimage_to_rgba(self.object.layer_image()) if frame.k > 0.6 and fx > 0 else None
         return img
-
-    def _set_mask(self, p, mask, W: int, H: int, on_print: float = BLOOM_ON_PRINT) -> None:
-        """Object layer as a print mask (print_mask.glsl; None: no mask)."""
-        p.setUniformValue("u_win", float(W), float(H))
-        p.setUniformValue1f("u_on_print", on_print)
-        if mask is None:
-            p.setUniformValue1i("u_mask_on", 0)
-            return
-        tex, x0, y0, size = mask
-        self._bind_tex(2, tex)
-        p.setUniformValue1i("u_obj", 2)
-        p.setUniformValue1i("u_mask_on", 1)
-        p.setUniformValue("u_obj_rect", float(x0), float(y0), float(size))
-        p.setUniformValue1f("u_print_alpha", PRINT_ALPHA)
-
-    def _pass(self, target, w, h, mode, src, texel, direction=(0.0, 0.0), sigma=1.0, mask=None,
-              win=(1, 1)) -> None:
-        g, p = self.gl, self.bloom
-        target.bind()
-        g.glViewport(0, 0, w, h)
-        p.bind()
-        self._set_mask(p, mask, *win)
-        self._bind_tex(0, src)
-        p.setUniformValue1i("u_src", 0)
-        p.setUniformValue1i("u_mode", mode)
-        p.setUniformValue("u_texel", float(texel[0]), float(texel[1]))
-        p.setUniformValue("u_dir", float(direction[0]), float(direction[1]))
-        p.setUniformValue1f("u_sigma", float(sigma))
-        self.tri.draw()
-        p.release()
-        target.release()
-
-    def _bloom(self, W: int, H: int, f: float, fx: float, mask=None) -> None:
-        g = self.gl
-        g.glDisable(GL_BLEND)
-        w2, h2 = self.H1a.width(), self.H1a.height()
-        w4, h4 = self.Qa.width(), self.Qa.height()
-        t1 = (1.0 / w2, 1.0 / h2)
-        t4 = (1.0 / w4, 1.0 / h4)
-        # bright pass at half size, then blur 5 px (full-size px) -> b1
-        self._pass(self.H1a, w2, h2, 0, self.S.texture(), (1.0 / W, 1.0 / H), mask=mask, win=(W, H))
-        s1 = max(0.5, 5.0 * f / 2)
-        self._pass(self.H1b, w2, h2, 1, self.H1a.texture(), t1, (1, 0), s1)
-        self._pass(self.H1a, w2, h2, 1, self.H1b.texture(), t1, (0, 1), s1)
-        # quarter size from b1, blur to ~16 px in total -> b2
-        self._pass(self.Qa, w4, h4, 3, self.H1a.texture(), t1)
-        s2 = max(0.5, math.sqrt(16.0 ** 2 - 5.0 ** 2) * f / 4)
-        self._pass(self.Qb, w4, h4, 1, self.Qa.texture(), t4, (1, 0), s2)
-        self._pass(self.Qa, w4, h4, 1, self.Qb.texture(), t4, (0, 1), s2)
-        # add back onto the stage as a glow layer
-        self.S.bind()
-        g.glViewport(0, 0, W, H)
-        self._glow_blend()
-        p = self.bloom
-        p.bind()
-        self._set_mask(p, mask, W, H)
-        self._bind_tex(0, self.H1a.texture())
-        self._bind_tex(1, self.Qa.texture())
-        p.setUniformValue1i("u_src", 0)
-        p.setUniformValue1i("u_src2", 1)
-        p.setUniformValue1i("u_mode", 2)
-        p.setUniformValue1f("u_gain", float(fx))
-        self.tri.draw()
-        p.release()
-        self.S.release()
-        g.glDisable(GL_BLEND)
 
     def close(self) -> None:
         if not self.glw.ctx.makeCurrent(self.glw.surface):
             return
         self.object.close()
-        self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
-        self.fx_back = self.fx_front = self.blit = self.bloom = self.finish = None
-        self.tri.vao.destroy()
-        self.timer.q.destroy()
+        self.fx_back = self.fx_front = None
+        self._close_common()

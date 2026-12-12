@@ -1,4 +1,7 @@
-"""The live gem stand: hover events -> timeline -> GemScene -> overlay window.
+"""The live stage: hover events -> timeline -> scene -> overlay window.
+
+Styles (S5): "gem" (GemScene + GemTimeline) and "card" (CardScene +
+CardTimeline). Each style's scene is built on first use and kept.
 
 One overlay window, one offscreen GL context. A precise Qt timer drives
 frames while something is on stage and stops when the retract has finished,
@@ -22,6 +25,19 @@ from .overlay import OverlayWindow, StageGeometry
 from .renderer.gem_scene import GemScene, SceneGeometry, backdrop_for_luminance
 from .renderer.gl import OffscreenGL
 from .renderer.timeline import GemTimeline
+
+STYLES = ("gem", "card")
+
+
+def make_style(style: str, glw: OffscreenGL):
+    """(scene, timeline class) for a style name."""
+    if style == "card":
+        from .renderer.card_scene import CardScene
+        from .renderer.card_timeline import CardTimeline
+        return CardScene(glw), CardTimeline
+    if style == "gem":
+        return GemScene(glw), GemTimeline
+    raise ValueError(f"unknown style {style!r}")
 
 log = logging.getLogger(__name__)
 
@@ -89,18 +105,21 @@ class FrameStats:
 
 
 class GemStage(QObject):
-    def __init__(self, library: icons.IconLibrary, fx: float = 1.0, fps: int = 60) -> None:
+    def __init__(self, library: icons.IconLibrary, fx: float = 1.0, fps: int = 60, style: str = "gem") -> None:
         super().__init__()
         self.library = library
         self.fx = fx
         self.glw = OffscreenGL(16, 16, 0)
-        self.scene = GemScene(self.glw)
+        self._scenes: dict[str, tuple] = {}
+        self.style = ""
+        self.set_style(style)
+        self.scene, self.timeline_cls = self._scenes[self.style]
         self.window = OverlayWindow()
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.setInterval(max(1, round(1000 / fps)))
         self.timer.timeout.connect(self._tick)
-        self.timeline: GemTimeline | None = None
+        self.timeline = None
         self.geo: StageGeometry | None = None
         self.scene_geo: SceneGeometry | None = None
         self.name = ""
@@ -116,13 +135,14 @@ class GemStage(QObject):
         if asset is None:
             return "no icon"
         load_ms = (time.perf_counter() - t0) * 1000
+        self.scene, self.timeline_cls = self._scenes[self.style]
         self.scene.set_icon(asset)            # with the name on its face for generic icons
         # how bright is the wallpaper here? (only measurable while we are hidden)
         if not self.window.isVisible():
             lum = screen_luminance(geo.window)
             self.backdrop = 1.0 if lum is None else backdrop_for_luminance(lum)
         self.geo, self.scene_geo, self.name = geo, scene_geometry(geo), item.name
-        self.timeline = GemTimeline()
+        self.timeline = self.timeline_cls()
         now = time.monotonic()
         self.timeline.start(now)
         self.stats = FrameStats()
@@ -130,12 +150,18 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label else "")
-        return f"{asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px"
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style == "gem" else "")
+        return f"{self.style}: {asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px"
 
     def hide(self) -> None:
         if self.timeline is not None and not self.timeline.retracting:
             self.timeline.retract(time.monotonic())
+
+    def set_style(self, style: str) -> None:
+        """Switch the style; takes effect from the next hover."""
+        if style not in self._scenes:
+            self._scenes[style] = make_style(style, self.glw)
+        self.style = style
 
     def set_fx(self, fx: float) -> None:
         self.fx = max(0.0, min(1.0, fx))
@@ -176,5 +202,6 @@ class GemStage(QObject):
     def close(self) -> None:
         self.timer.stop()
         self.window.hide()
-        self.scene.close()
+        for scene, _ in self._scenes.values():
+            scene.close()
         self.glw.close()

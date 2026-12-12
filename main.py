@@ -1,9 +1,11 @@
 """Vitrine entry point.
 
-S4: hover the desktop icons and the gem stand pops up (pop -> turntable ->
-retract). Every show / hide / skip, and each stage's frame timing, is logged.
+Hover the desktop icons and the stage pops up: the gem stand (S4: pop ->
+turntable -> retract) or the card draw (S5: rise -> charge -> flip -> show).
+Every show / hide / skip, and each stage's frame timing, is logged.
 
-    .venv\\Scripts\\python main.py                 # dwell 600 ms, medium size, effects 100 %
+    .venv\\Scripts\\python main.py                 # gem, dwell 600 ms, medium size, effects 100 %
+    .venv\\Scripts\\python main.py --style card    # the card draw
     .venv\\Scripts\\python main.py --fx 50 --size large --cpu
     .venv\\Scripts\\python main.py --debug         # the S1 debug box instead of the gem
 
@@ -29,11 +31,12 @@ from vitrine.overlay import CpuMeter, DebugBox, stage_geometry
 def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    ap = argparse.ArgumentParser(description="Vitrine (S4: gem stand on hover)")
+    ap = argparse.ArgumentParser(description="Vitrine (S5: gem stand / card draw on hover)")
     ap.add_argument("--dwell", type=int, default=600, help="ms to rest on an icon (300-1500)")
     ap.add_argument("--size", choices=("small", "medium", "large"), default="medium")
     ap.add_argument("--fx", type=int, default=100, help="effect strength 0-100 %%")
     ap.add_argument("--fps", type=int, choices=(30, 60), default=60)
+    ap.add_argument("--style", choices=("gem", "card"), default="gem", help="display style")
     ap.add_argument("--debug", action="store_true", help="show the S1 debug box instead of the gem")
     ap.add_argument("--cpu", action="store_true", help="print process CPU every 5 s")
     args = ap.parse_args(argv)
@@ -65,8 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.debug:
         try:
             from vitrine.stage import GemStage
-            stage = GemStage(IconLibrary(), fx=max(0, min(100, args.fx)) / 100, fps=args.fps)
-            log(f"gem stage ready: {stage.glw.info()}")
+            stage = GemStage(IconLibrary(), fx=max(0, min(100, args.fx)) / 100, fps=args.fps, style=args.style)
+            log(f"{args.style} stage ready: {stage.glw.info()}")
         except Exception:
             logging.exception("GL init failed, falling back to the debug box")
     if stage is None:
@@ -105,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         cpu_timer.start(5000)
 
     log(f"running: dwell {hover.logic.dwell * 1000:.0f} ms, size {args.size}"
-        + (f", fx {stage.fx * 100:.0f}%, {args.fps} fps" if stage else ", debug box") + ". Ctrl+C to quit.")
+        + (f", {stage.style}, fx {stage.fx * 100:.0f}%, {args.fps} fps" if stage else ", debug box") + ". Ctrl+C to quit.")
     code = app.exec()
     if stage is not None:
         stage.close()

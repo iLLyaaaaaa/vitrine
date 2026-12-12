@@ -7,7 +7,7 @@ uniform float u_f;        // px per proto px (u / 48 * size)
 uniform vec4  u_stage;    // full stage rect in window px (x0, y0, x1, y1); may exceed the window
 uniform float u_fx;       // effect strength 0..1
 
-const int MAX_STARS = 40;
+const int MAX_STARS = 64;
 uniform int   u_nstars;
 uniform vec4  u_star[MAX_STARS];      // x, y (window px), size (px), intensity
 uniform vec3  u_star_col[MAX_STARS];
