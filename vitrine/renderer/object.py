@@ -88,6 +88,7 @@ class ObjectRenderer:
         self.icon_tex = None
         self.sdf_tex = None
         self.label_tex = None
+        self.label_cu = 0.5
         self.shape: ShapeParams | None = None
         self._size = 0
         self._big = self._out = None
@@ -104,8 +105,12 @@ class ObjectRenderer:
         self._free_icon()
         self.shape = ShapeParams(asset, force_sdf=force_sdf, look=look or self.look)
         self.icon_tex = G.float_texture(icon_texture_data(asset.rgba), mipmaps=True)
+        self.label_cu = 0.5
         if label is not None:
             self.label_tex = G.float_texture(icon_texture_data(label), mipmaps=True)
+            cols = np.nonzero(label[..., 3].any(axis=0))[0]
+            if len(cols):                       # mirror axis for a distance-field back
+                self.label_cu = (cols[0] + cols[-1] + 1) / 2 / label.shape[1]
         if self.shape.kind == 1:
             field = asset.sdf if asset.sdf is not None else \
                 icons.signed_distance(asset.rgba[..., 3] >= icons.SHAPE_ALPHA)
@@ -121,7 +126,8 @@ class ObjectRenderer:
 
     @property
     def label_mode(self) -> int:
-        """u_label_on: 0 none, 1 front only (distance field), 2 front and back (box)."""
+        """u_label_on: 0 none, 1 distance field (back mirrored about the name's
+        centre), 2 box (back uses the box's mirrored uv)."""
         if self.label_tex is None or self.shape is None:
             return 0
         return 2 if self.shape.kind == 0 else 1
@@ -182,6 +188,7 @@ class ObjectRenderer:
         p.setUniformValue1i("u_sdf", 1)
         p.setUniformValue1i("u_label", 2)
         p.setUniformValue1i("u_label_on", self.label_mode)
+        p.setUniformValue1f("u_label_cu", float(self.label_cu))
         self.tri.draw()
         p.release()
         self._big.release()

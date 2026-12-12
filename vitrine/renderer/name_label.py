@@ -38,6 +38,9 @@ BRIGHT_BG = 0.58          # background luminance above which the ink is dark
 BUSY_STD = 0.11           # luminance spread above which a soft plate goes under the text
 PLATE_ALPHA = 200         # that plate's opacity (0-255)
 ELLIPSIS = "…"
+LOW_BANDS = (0.20, 0.16, 0.12)   # thumbnails: band heights tried for the name, share of the shape's height
+LOW_MARGIN = 0.05         # ... kept clear above the bottom edge (the rounded rim)
+LOW_CALM = 0.012          # a band is blank when no row's mean gradient exceeds this
 REF_PX = 64               # font size the per-character advances are measured at
 
 
@@ -86,6 +89,62 @@ def text_box(alpha: np.ndarray, size: int = LABEL_TEX) -> TextBox | None:
     return TextBox((x0 + x1) / 2 * s, cy * s, (x1 - x0) * WIDTH_USE * s, (y1 - y0) * HEIGHT_USE * s)
 
 
+def busyness(rgba: np.ndarray) -> np.ndarray:
+    """Per-pixel detail: luminance gradient magnitude (0..~1), Sobel / 8."""
+    f = rgba.astype(np.float32) / 255.0
+    lum = (f[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)) * f[..., 3]
+    gx = cv2.Sobel(lum, cv2.CV_32F, 1, 0, ksize=3) / 8
+    gy = cv2.Sobel(lum, cv2.CV_32F, 0, 1, ksize=3) / 8
+    return np.sqrt(gx * gx + gy * gy)
+
+
+def low_text_box(rgba: np.ndarray, size: int = LABEL_TEX) -> TextBox | None:
+    """Where the name goes on a thumbnail: a blank band in its lower part.
+
+    A thumbnail's middle is the content (photos peeking out of a folder, the
+    text of a page), so the name goes below it. Scanning up from just above
+    the bottom edge through the lower half, the first band that lies wholly
+    inside the shape and has no busy row wins - the folder's front flap, a
+    page's bottom margin. Bands shrink (LOW_BANDS) until one fits; without
+    any blank band, the lowest band (the plate under the text keeps it
+    readable). None if the shape has no room.
+    """
+    mask = rgba[..., 3] >= 128
+    ys, xs = np.nonzero(mask)
+    if len(ys) < 16:
+        return None
+    top, bot = int(ys.min()), int(ys.max()) + 1
+    h = bot - top
+    cx = int(round((xs.min() + xs.max()) / 2))
+    busy = busyness(rgba)
+    s = size / rgba.shape[0]
+    lowest = None
+
+    def candidates(band: int):
+        y_end = bot - int(round(LOW_MARGIN * h))
+        while y_end - band >= top + h // 2:
+            y0 = y_end - band
+            x0, x1 = solid_run(mask[(y0 + y_end) // 2], cx)
+            inset = int(round((x1 - x0) * 0.08))
+            ix0, ix1 = x0 + inset, x1 - inset
+            if ix1 - ix0 >= 0.5 * (xs.max() - xs.min()) and mask[y0:y_end, ix0:ix1].all():
+                # its busiest row: a single line of text spoils a band
+                yield float(busy[y0:y_end, ix0:ix1].mean(axis=1).max()), x0, x1, y0, y_end
+            y_end -= 2
+
+    for share in LOW_BANDS:
+        band = max(6, int(round(share * h)))
+        for b, x0, x1, y0, y1 in candidates(band):
+            if lowest is None:
+                lowest = (x0, x1, y0, y1)
+            if b <= LOW_CALM:
+                return TextBox((x0 + x1) / 2 * s, (y0 + y1) / 2 * s, (x1 - x0) * WIDTH_USE * s, (y1 - y0) * s)
+    if lowest is None:
+        return None
+    x0, x1, y0, y1 = lowest
+    return TextBox((x0 + x1) / 2 * s, (y0 + y1) / 2 * s, (x1 - x0) * WIDTH_USE * s, (y1 - y0) * s)
+
+
 def split_name(name: str, keep_ext: bool) -> tuple[str, str]:
     """(stem, extension) with the extension only when it is worth keeping."""
     if not keep_ext:
@@ -96,10 +155,14 @@ def split_name(name: str, keep_ext: bool) -> tuple[str, str]:
     return name, ""
 
 
+WORD_JOIN = "'-._"         # inside Latin words and numbers: "2026-12", "v1.2", "my_notes"
+
+
 def _mid_word(text: str, i: int) -> bool:
-    """Would breaking before text[i] split a Latin word or a number?"""
+    """Would breaking before text[i] split a Latin word, a number or a date?"""
     a, b = text[i - 1], text[i]
-    return a.isascii() and b.isascii() and (a.isalnum() or a in "'") and (b.isalnum() or b in "'")
+    return (a.isascii() and b.isascii() and (a.isalnum() or a in WORD_JOIN)
+            and (b.isalnum() or b in WORD_JOIN))
 
 
 def two_lines(text: str, fits: Callable[[str], bool], mid_word: bool = False) -> tuple[str, str] | None:
@@ -151,16 +214,17 @@ def layout_name(name: str, box: TextBox, width: Callable[[str, int], float],
     if found:
         return Layout(found[0], found[1], False)
     px = MIN_PX
-    got = fit_at(px, mid_word=True)                               # a long word: break it, but keep it whole
-    if got:
-        return Layout(got, px, False)
+    if any(width(w, px) > box.max_w for w in name.split()):     # a word longer than a line: break it
+        got = fit_at(px, mid_word=True)
+        if got:
+            return Layout(got, px, False)
     fits = lambda t: width(t, px) <= box.max_w                    # noqa: E731
     stem, ext = split_name(name, keep_ext)
     lo, hi, best = 1, max(1, len(stem) - 1), None
     while lo <= hi:                                               # most characters that still fit
         k = (lo + hi) // 2
         text = stem[:(k + 1) // 2] + ELLIPSIS + stem[len(stem) - k // 2:] + ext
-        pair = (text,) if fits(text) else two_lines(text, fits, mid_word=True)
+        pair = (text,) if fits(text) else (two_lines(text, fits) or two_lines(text, fits, mid_word=True))
         if pair:
             best, lo = pair, k + 1
         else:
@@ -186,13 +250,15 @@ def ink_for(rgba: np.ndarray, box: TextBox, lines: int, px: int) -> tuple[tuple[
     return (DARK_INK if mean > BRIGHT_BG else LIGHT_INK), std > BUSY_STD
 
 
-def make_label(name: str, rgba: np.ndarray, keep_ext: bool = True) -> np.ndarray | None:
+def make_label(name: str, rgba: np.ndarray, keep_ext: bool = True,
+               thumbnail: bool = False) -> np.ndarray | None:
     """Straight-alpha RGBA uint8 (LABEL_TEX square) with the name for this icon,
-    or None when the icon has no room. Needs a QGuiApplication (fonts)."""
+    or None when the icon has no room. Needs a QGuiApplication (fonts).
+    `thumbnail`: keep off the content in the middle, use the blank lower part."""
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-    box = text_box(rgba[..., 3])
+    box = low_text_box(rgba) if thumbnail else text_box(rgba[..., 3])
     if box is None or box.max_w < 40 or box.max_h < MIN_PX:
         return None
 

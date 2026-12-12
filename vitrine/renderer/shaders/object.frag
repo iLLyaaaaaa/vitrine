@@ -34,7 +34,8 @@ uniform sampler2D u_icon;   // premultiplied linear RGBA, mipmapped
 uniform sampler2D u_sdf;    // signed distance, icon units (R16F)
 uniform vec3  u_edge;       // fallback edge colour, linear
 uniform sampler2D u_label;  // the item's name over the icon (premultiplied linear), same uv
-uniform int   u_label_on;   // 0 none, 1 front only, 2 front and (mirrored-uv) back
+uniform int   u_label_on;   // 0 none, 1 distance field, 2 box (see main)
+uniform float u_label_cu;   // the name's horizontal centre, texture u
 
 uniform float u_sweep;      // glint band position; < -9 = off
 uniform float u_sweep_gain; // effect strength for the glint band
@@ -180,17 +181,19 @@ void main() {
     float ub = u_kind == 0 ? (1.0 - p.x * u_k) * 0.5 : uf;
     vec4 tf = icon_tex(vec2(uf, vf));
     vec4 tb = icon_tex(vec2(ub, vf));
-    // The name, printed over the icon. The front reads normally. A box's back
-    // samples mirrored uv (ub), which reads normally from behind too; a
-    // distance-field back shows the icon as through glass (unmirrored uv), so
-    // its name would be a mirror image there: no name on that back.
+    // The name, printed over the icon, front and back, always reading the
+    // right way round. Front: plain uv. A box's back already samples mirrored
+    // uv (ub), which reads normally from behind, so the name uses ub too. A
+    // distance-field back shows the icon as through glass (plain uv, a mirror
+    // image from behind); there the name alone is mirrored about its own
+    // centre, so it reads normally and stays over the same part of the icon.
+    // The icon's alpha clips the name to the outline on both faces.
     if (u_label_on > 0) {
-        vec4 lf = texture(u_label, clamp(vec2(uf, vf), 0.0, 1.0));
+        vec4 lf = texture(u_label, clamp(vec2(uf, vf), 0.0, 1.0)) * tf.a;
         tf = lf + tf * (1.0 - lf.a);
-        if (u_label_on == 2) {
-            vec4 lb = texture(u_label, clamp(vec2(ub, vf), 0.0, 1.0));
-            tb = lb + tb * (1.0 - lb.a);
-        }
+        float lu = u_label_on == 2 ? ub : 2.0 * u_label_cu - uf;
+        vec4 lb = texture(u_label, clamp(vec2(lu, vf), 0.0, 1.0)) * tb.a;
+        tb = lb + tb * (1.0 - lb.a);
     }
     vec3 edge = edge_colour(p, vec2(uf, vf));
 

@@ -216,7 +216,8 @@ class GemScene:
         printed on the front (name_label)."""
         label = None
         if asset.wants_label and asset.name:
-            label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
+            label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder",
+                               thumbnail=asset.thumbnail)
         self.object.set_icon(asset, label=label)
         self._prev_layer = None
         self.tracker.reset()
