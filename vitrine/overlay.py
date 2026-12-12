@@ -17,10 +17,20 @@ import signal
 import sys
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QImage, QMatrix4x4, QPainter, QVector3D
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QImage,
+    QMatrix4x4,
+    QPainter,
+    QPen,
+    QVector3D,
+)
 from PySide6.QtOpenGL import (
     QOpenGLBuffer,
     QOpenGLShader,
@@ -29,6 +39,7 @@ from PySide6.QtOpenGL import (
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
+from vitrine.desktop import Rect
 from vitrine.renderer.gl import (
     GL_CULL_FACE,
     GL_DEPTH_TEST,
@@ -77,6 +88,11 @@ def window_rect_physical(hwnd: int) -> QRect:
     return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top)
 
 
+def _rect_delta(got: QRect, want: Rect) -> int:
+    return max(abs(got.x() - want.left), abs(got.y() - want.top),
+               abs(got.x() + got.width() - want.right), abs(got.y() + got.height() - want.bottom))
+
+
 # --- coordinates ----------------------------------------------------------
 
 def screen_at_physical(x: int, y: int):
@@ -106,6 +122,76 @@ def physical_rect_to_logical(left: int, top: int, right: int, bottom: int) -> QR
     return QRect(round(lx), round(ly), round((right - left) / dpr), round((bottom - top) / dpr))
 
 
+# --- stage placement (plan 3.1 #6) ----------------------------------------
+#
+# All in physical px, in units of u = the icon image size. Ratios come from
+# proto_v2.py, where u = 48: object centre 40 px above the icon centre,
+# base ring 80 px below the object centre, object ~2.6 u, and the plan's
+# 450 x 520 stage window.
+
+ICON_OF_RECT = 0.70        # icon image height / UIA item rect height (icon + label)
+ICON_TOP_PAD = 0.125       # icon image top, below the item rect top, in u
+OBJ_ABOVE_ICON = 40 / 48   # object centre above icon centre, in u
+RING_BELOW_OBJ = 80 / 48   # ring centre below object centre, in u
+OBJECT_SIZE = 2.6          # object size, in u
+STAGE_W = 450 / 48         # stage window size, in u
+STAGE_H = 520 / 48
+OBJ_FROM_TOP = 0.55        # object centre, as a fraction of stage height from the top
+SIZE_SCALE = {"small": 0.8, "medium": 1.0, "large": 1.25}
+
+
+@dataclass(frozen=True)
+class StageGeometry:
+    window: Rect                 # stage window, physical px
+    obj_center: tuple[int, int]  # physical px
+    ring_y: int                  # physical px
+    u: float                     # icon size, physical px (after size scale)
+    icon: Rect                   # item rect it was computed for
+    shifted: str                 # "", "down", "side", "down+side"
+
+    @property
+    def object_rect(self) -> Rect:
+        h = self.u * OBJECT_SIZE / 2
+        cx, cy = self.obj_center
+        return Rect(round(cx - h), round(cy - h), round(cx + h), round(cy + h))
+
+
+def stage_geometry(item: Rect, work: Rect, size: str = "medium") -> StageGeometry:
+    """Where the stage window goes for an icon, kept inside the monitor work area."""
+    u_icon = item.height * ICON_OF_RECT
+    u = u_icon * SIZE_SCALE.get(size, 1.0)
+    icx = (item.left + item.right) / 2
+    icy = item.top + u_icon * (ICON_TOP_PAD + 0.5)
+    ocx, ocy = icx, icy - OBJ_ABOVE_ICON * u
+
+    w, h = round(STAGE_W * u), round(STAGE_H * u)
+    left = round(ocx - w / 2)
+    top = round(ocy - OBJ_FROM_TOP * h)
+    shifted = []
+    if top < work.top:
+        top = work.top
+        shifted.append("down")
+    if top + h > work.bottom:
+        top = max(work.top, work.bottom - h)
+    if left < work.left or left + w > work.right:
+        left = min(max(left, work.left), max(work.left, work.right - w))
+        shifted.append("side")
+
+    # When the window moved, the object moves with it: it keeps its place
+    # inside the stage, so the whole stage stays visible.
+    dx = left - round(ocx - w / 2)
+    dy = top - round(ocy - OBJ_FROM_TOP * h)
+    ocx, ocy = ocx + dx, ocy + dy
+    return StageGeometry(
+        window=Rect(left, top, left + w, top + h),
+        obj_center=(round(ocx), round(ocy)),
+        ring_y=round(ocy + RING_BELOW_OBJ * u),
+        u=u,
+        icon=item,
+        shifted="+".join(shifted),
+    )
+
+
 # --- overlay window -------------------------------------------------------
 
 class OverlayWindow(QWidget):
@@ -132,6 +218,24 @@ class OverlayWindow(QWidget):
         super().showEvent(event)
         self.ex_style = apply_click_through(int(self.winId()))
 
+    def place_physical(self, r: Rect) -> int:
+        """Show the window exactly on physical rect `r`.
+
+        Qt geometry is logical; convert, show, then read the real rect back.
+        If Qt landed off by more than 1 px (mixed-DPI edge cases), fix it with
+        SetWindowPos in physical px. Returns the remaining worst delta.
+        """
+        self.setGeometry(physical_rect_to_logical(r.left, r.top, r.right, r.bottom))
+        if not self.isVisible():
+            self.show()
+        hwnd = int(self.winId())
+        delta = _rect_delta(window_rect_physical(hwnd), r)
+        if delta > 1:
+            _user32.SetWindowPos(hwnd, None, r.left, r.top, r.width, r.height, SWP_NOACTIVATE)
+            delta = _rect_delta(window_rect_physical(hwnd), r)
+        self.last_delta = delta
+        return delta
+
     def set_image(self, image: QImage) -> None:
         self._image = image
         self.update()
@@ -142,6 +246,84 @@ class OverlayWindow(QWidget):
         p = QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         p.drawImage(self.rect(), self._image)
+        p.end()
+
+
+# --- S1 debug box ---------------------------------------------------------
+
+class DebugBox(OverlayWindow):
+    """Stand-in for the 3D stage: stage outline, object box, ring, icon rect, name."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.geo: StageGeometry | None = None
+        self.name = ""
+        self.last_delta = 0
+
+    def show_for(self, name: str, geo: StageGeometry) -> int:
+        self.name, self.geo = name, geo
+        delta = self.place_physical(geo.window)
+        self.update()
+        return delta
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        geo = self.geo
+        if geo is None:
+            return
+        win = geo.window
+        k = self.width() / max(win.width, 1)   # physical -> logical, inside this window
+
+        def lx(x: float) -> float:
+            return (x - win.left) * k
+
+        def ly(y: float) -> float:
+            return (y - win.top) * k
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(), QColor(60, 90, 220, 38))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        pen = QPen(QColor(140, 170, 255, 200), 1, Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.drawRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1))
+
+        # base ring
+        u = geo.u
+        p.setPen(QPen(QColor(90, 230, 255, 220), 2))
+        p.setBrush(QColor(90, 230, 255, 40))
+        rw, rh = 3.0 * u * k, 0.8 * u * k
+        p.drawEllipse(QRectF(lx(geo.obj_center[0]) - rw / 2, ly(geo.ring_y) - rh / 2, rw, rh))
+
+        # object box
+        o = geo.object_rect
+        p.setPen(QPen(QColor(255, 140, 210, 240), 2))
+        p.setBrush(QColor(255, 120, 200, 90))
+        p.drawRoundedRect(QRectF(lx(o.left), ly(o.top), o.width * k, o.height * k), 0.3 * u * k, 0.3 * u * k)
+
+        # the icon's UIA rect
+        ic = geo.icon
+        p.setPen(QPen(QColor(255, 220, 60, 230), 1.5))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRectF(lx(ic.left), ly(ic.top), ic.width * k, ic.height * k))
+
+        # name + numbers
+        f = QFont(self.font())
+        f.setPointSizeF(11)
+        f.setBold(True)
+        p.setFont(f)
+        box = QRectF(lx(o.left) - 40, ly(o.top), o.width * k + 80, o.height * k)
+        p.setPen(QColor(0, 0, 0, 200))
+        p.drawText(box.translated(1, 1), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.name)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.name)
+        f.setBold(False)
+        f.setPointSizeF(8)
+        p.setFont(f)
+        info = (f"u={u:.0f}px  dpr={self.devicePixelRatioF():g}  "
+                f"delta={self.last_delta}px{'  shifted ' + geo.shifted if geo.shifted else ''}")
+        p.setPen(QColor(230, 235, 255, 230))
+        p.drawText(QRectF(4, 4, self.width() - 8, 20), Qt.AlignmentFlag.AlignLeft, info)
         p.end()
 
 

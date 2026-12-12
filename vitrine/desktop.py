@@ -140,6 +140,34 @@ def any_mouse_button_down() -> bool:
     return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02, 0x04, 0x05, 0x06))
 
 
+_shell32 = ctypes.WinDLL("shell32")
+_shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+QUNS_BUSY = 2
+QUNS_RUNNING_D3D_FULL_SCREEN = 3
+QUNS_PRESENTATION_MODE = 4
+_FULLSCREEN_STATES = {QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE}
+
+
+def notification_state() -> int:
+    st = ctypes.c_int(0)
+    if _shell32.SHQueryUserNotificationState(ctypes.byref(st)) != 0:
+        return 0
+    return st.value
+
+
+def fullscreen_app_running() -> bool:
+    """A full-screen app, D3D game or presentation is in front."""
+    return notification_state() in _FULLSCREEN_STATES
+
+
+def is_renaming(listview_hwnd: int | None) -> bool:
+    """The in-place rename box (an Edit child of the ListView) is open."""
+    if not listview_hwnd:
+        return False
+    edit = user32.FindWindowExW(listview_hwnd, None, "Edit", None)
+    return bool(edit) and bool(user32.IsWindowVisible(edit))
+
+
 def monitor_at(x: int, y: int) -> MonitorInfo:
     hmon = user32.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONEAREST)
     mi = MONITORINFOEXW()
