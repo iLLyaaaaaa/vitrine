@@ -339,15 +339,16 @@ def two_lines(text: str, fits: Callable[[str], bool], mid_word: bool = False,
 
 
 def layout_name(name: str, box: TextBox, width: Callable[[str, int], float],
-                keep_ext: bool = True) -> Layout:
+                keep_ext: bool = True, min_px: int = MIN_PX) -> Layout:
     """Largest font size (MAX_PX .. MIN_PX) at which the name fits in one or
     two lines; failing that, MIN_PX with the middle elided, extension kept.
 
-    `width(text, px)` measures text at a font pixel size.
+    `width(text, px)` measures text at a font pixel size; `min_px` replaces
+    MIN_PX (the card's ribbon uses its own range, capped by `box.cap`).
     """
     name = " ".join(name.split()) or "?"
     top = int(min(MAX_PX, box.cap, box.max_h / block_h(1, 1)))
-    sizes = range(max(top, MIN_PX), MIN_PX - 1, -2)
+    sizes = range(max(top, min_px), min_px - 1, -2)
 
     ext_len = len(split_name(name, keep_ext)[1])
 
@@ -376,7 +377,7 @@ def layout_name(name: str, box: TextBox, width: Callable[[str, int], float],
         return Layout(one[0], one[1], False)
     if two:
         return Layout(two[0], two[1], False)
-    px = MIN_PX
+    px = min_px
     if any(width(w, px) > box.max_w for w in name.split()):     # a word longer than a line: break it
         got = fit_at(px, 2, mid_word=True)
         if got:

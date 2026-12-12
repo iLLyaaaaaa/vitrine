@@ -2,7 +2,8 @@
 
 Front: purple radial background with soft rays, gold frame with a thin inner
 line, a warm glow behind the item's icon, the icon, a gold ribbon with the
-item's desktop name (shrunk, then elided in the middle when long), "SSR".
+item's desktop name on a dark plate (large, two lines when long, then
+elided in the middle keeping the extension), "SSR".
 Back: one fixed pattern (dark violet, diamond grid, gold frame, rings and an
 eight-point star), made once.
 
@@ -23,11 +24,16 @@ from .renderer.styles import card as C
 CARD_W, CARD_H = 560, 800
 ICON_PX = 330
 ICON_TOP = 180
-RIBBON = (60, 600, CARD_W - 60, 690)      # x0, y0, x1, y1
-RIBBON_NOTCH = 25
-NAME_MAX_PX, NAME_MIN_PX = 56, 42          # font size range on the ribbon (42: ~12 px on screen at 150 %)
-NAME_PAD = 12                              # keep the text this far inside the notches
-NAME_INK = (70, 30, 10)
+RIBBON = (34, 548, CARD_W - 34, 728)      # x0, y0, x1, y1: gold ribbon, as wide as the frame allows
+RIBBON_NOTCH = 16
+PLATE_INSET = 9                            # dark plate inside the ribbon; the gold shows as its border
+PLATE = (34, 16, 52)                       # opaque, no foil on it: the text sits on a calm dark ground
+NAME_MAX_PX, NAME_MIN_PX = 76, 46          # font size range (card texture px; the card is ~0.32x on
+                                           # screen, so 46 -> ~15 px); one line, else two, else elided
+NAME_PAD = 6                               # keep the text this far inside the plate's notches
+NAME_PAD_Y = 6
+NAME_INK = (255, 246, 222)                 # warm white...
+NAME_HALO = (20, 8, 30)                    # ...with a dark outline (bloom and sweeps stay readable)
 FONTS = ["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"]
 
 
@@ -102,29 +108,53 @@ def name_font(px: int):
     return f
 
 
-def fit_name(name: str, room: float) -> tuple[str, int]:
-    """(text, font px) for the ribbon: the largest size NAME_MAX_PX..NAME_MIN_PX
-    at which the whole name fits in `room` px, else NAME_MIN_PX elided in the
-    middle (the end, with any extension, is kept)."""
-    from PySide6.QtCore import Qt
+@lru_cache(maxsize=64)
+def _metrics(px: int):
     from PySide6.QtGui import QFontMetricsF
-    name = " ".join(name.split()) or "?"
-    for px in range(NAME_MAX_PX, NAME_MIN_PX - 1, -2):
-        if QFontMetricsF(name_font(px)).horizontalAdvance(name) <= room:
-            return name, px
-    fm = QFontMetricsF(name_font(NAME_MIN_PX))
-    return fm.elidedText(name, Qt.TextElideMode.ElideMiddle, room), NAME_MIN_PX
+    return QFontMetricsF(name_font(px))
+
+
+def _width(text: str, px: int) -> float:
+    return _metrics(px).horizontalAdvance(text)
+
+
+def fit_name(name: str, room: float | None = None, room_h: float | None = None) -> tuple[tuple[str, ...], int]:
+    """(lines, font px) for the ribbon: the largest size NAME_MAX_PX..NAME_MIN_PX
+    at which the name fits on one line, or two (name_label's break rules), else
+    NAME_MIN_PX on two lines elided in the middle (extension kept)."""
+    from .renderer import name_label as N
+    room = ribbon_room() if room is None else room
+    room_h = ribbon_room_h() if room_h is None else room_h
+    box = N.TextBox(0.0, 0.0, room, room_h, cap=NAME_MAX_PX)
+    lay = N.layout_name(name, box, _width, keep_ext=True, min_px=NAME_MIN_PX)
+    return lay.lines, lay.px
 
 
 def ribbon_room() -> float:
     x0, _, x1, _ = RIBBON
-    return (x1 - x0) - 2 * (RIBBON_NOTCH + NAME_PAD)
+    return (x1 - x0) - 2 * (RIBBON_NOTCH + PLATE_INSET + NAME_PAD)
+
+
+def ribbon_room_h() -> float:
+    _, y0, _, y1 = RIBBON
+    return (y1 - y0) - 2 * (PLATE_INSET + NAME_PAD_Y)
+
+
+def _ribbon_poly(inset: float):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPolygonF
+    x0, y0, x1, y1 = RIBBON
+    x0, y0, x1, y1 = x0 + inset, y0 + inset, x1 - inset, y1 - inset
+    ym = (y0 + y1) / 2
+    n = RIBBON_NOTCH
+    return QPolygonF([QPointF(x0, y0), QPointF(x1, y0), QPointF(x1 - n, ym), QPointF(x1, y1),
+                      QPointF(x0, y1), QPointF(x0 + n, ym)])
 
 
 def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     """Card front for an icon (straight RGBA, any square size) and its name."""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient
 
     img = _to_qimage(_front_background())
     p = QPainter(img)
@@ -153,26 +183,33 @@ def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     qicon = QImage(icon.data, iw, ih, iw * 4, QImage.Format.Format_RGBA8888).copy()
     icon_rect = QRectF((CARD_W - ICON_PX) / 2, ICON_TOP, ICON_PX, ICON_PX)
     p.drawImage(icon_rect, qicon)
-    # ribbon with the name
+    # ribbon: gold band, dark plate, the name in warm white with a dark outline
     x0, y0, x1, y1 = RIBBON
     ym = (y0 + y1) / 2
-    rib = QPolygonF([QPointF(x0, y0), QPointF(x1, y0), QPointF(x1 - RIBBON_NOTCH, ym), QPointF(x1, y1),
-                     QPointF(x0, y1), QPointF(x0 + RIBBON_NOTCH, ym)])
     p.setBrush(_gold_brush(y0, y1))
-    p.drawPolygon(rib)
-    text, px = fit_name(name, ribbon_room())
+    p.drawPolygon(_ribbon_poly(0))
+    p.setBrush(QColor(*PLATE))
+    p.drawPolygon(_ribbon_poly(PLATE_INSET))
+    lines, px = fit_name(name)
     f = name_font(px)
+    fm = _metrics(px)
+    from .renderer.name_label import LINE_GAP
+    line_h = px * LINE_GAP
+    top = ym - line_h * len(lines) / 2
     path = QPainterPath()
-    from PySide6.QtGui import QFontMetricsF
-    fm = QFontMetricsF(f)
-    tw = fm.horizontalAdvance(text)
-    base = ym - fm.height() / 2 + fm.ascent()
-    path.addText(QPointF((CARD_W - tw) / 2, base), f, text)
+    for i, t in enumerate(lines):
+        base = top + i * line_h + (line_h - fm.height()) / 2 + fm.ascent()
+        path.addText(QPointF((CARD_W - fm.horizontalAdvance(t)) / 2, base), f, t)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(*NAME_HALO), max(4.0, px * 0.12), Qt.PenStyle.SolidLine,
+                  Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(*NAME_INK))
     p.drawPath(path)
     # SSR badge: dark outline, golden fill (prototype)
     badge = QPainterPath()
-    badge.addText(QPointF(62, 62 + QFontMetricsF(name_font(64)).ascent()), name_font(64), "SSR")
+    badge.addText(QPointF(62, 62 + _metrics(64).ascent()), name_font(64), "SSR")
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.setPen(QPen(QColor(90, 40, 10), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                   Qt.PenJoinStyle.RoundJoin))
@@ -190,8 +227,8 @@ def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     a = cv2.GaussianBlur(a, (0, 0), 6)
     ix, iy = int(round((CARD_W - ICON_PX) / 2)), ICON_TOP
     foil[iy:iy + ICON_PX, ix:ix + ICON_PX] -= (1 - C.IRID_ON_ICON) * a
-    tx0 = int((CARD_W - tw) / 2) - 8
-    foil[y0 + 8:y1 - 8, max(0, tx0):min(CARD_W, int(tx0 + tw) + 16)] = C.IRID_ON_ICON
+    # no foil on the plate (its notched ends keep a little, harmlessly)
+    foil[y0 + PLATE_INSET:y1 - PLATE_INSET, x0 + PLATE_INSET:x1 - PLATE_INSET] = 0.0
     out[..., 3] = np.clip(foil * 255 + 0.5, 0, 255).astype(np.uint8)
     return out
 

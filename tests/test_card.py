@@ -116,15 +116,30 @@ def test_sweep_only_after_the_face_is_up():
 
 
 # ------------------------------------------------------------------ faces
-def test_long_names_are_elided_in_the_ribbon(app):
+def test_ribbon_names_are_large_then_two_lines_then_elided(app):
     from vitrine import cardface as CF
     room = CF.ribbon_room()
-    text, px = CF.fit_name("Microsoft Visual Studio Code", room)
-    assert "…" in text and text.startswith("Micro") and text.endswith("Code") and px == CF.NAME_MIN_PX
-    text, px = CF.fit_name("Aurora", room)
-    assert text == "Aurora" and px == CF.NAME_MAX_PX
-    text, _ = CF.fit_name("二〇二六年度工作总结报告最终修订版本（定稿）.docx", room)
-    assert "…" in text and text.endswith(".docx")
+    lines, px = CF.fit_name("Aurora")
+    assert lines == ("Aurora",) and px == CF.NAME_MAX_PX
+    lines, px = CF.fit_name("Microsoft Visual Studio Code")           # two lines, nothing hidden
+    assert len(lines) == 2 and "…" not in "".join(lines) and px >= CF.NAME_MIN_PX
+    assert " ".join(lines) == "Microsoft Visual Studio Code"
+    lines, px = CF.fit_name("DeepSeek Desktop Express (2)")
+    assert "…" not in "".join(lines) and px >= CF.NAME_MIN_PX
+    lines, px = CF.fit_name("二〇二六年度工作总结报告最终修订版本（定稿）第三稿.docx")
+    assert len(lines) <= 2 and "…" in "".join(lines) and lines[-1].endswith(".docx") and px == CF.NAME_MIN_PX
+    for t in lines:
+        assert CF._width(t, px) <= room
+
+
+def test_ribbon_name_is_light_on_a_dark_plate(app):
+    from vitrine import cardface as CF
+    face = CF.make_front(sample_asset().rgba, "Microsoft Visual Studio Code")
+    x0, y0, x1, y1 = CF.RIBBON
+    plate = face[y0 + CF.PLATE_INSET + 2:y1 - CF.PLATE_INSET - 2, x0 + 60:x1 - 60]
+    lum = plate[..., :3].astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+    assert (lum > 200).mean() > 0.05 and (lum < 60).mean() > 0.4      # bright ink, dark ground
+    assert plate[..., 3].max() == 0                                    # no foil over the name
 
 
 def test_front_face_and_foil(app):
