@@ -13,7 +13,8 @@ from vitrine import icons as I
 from vitrine.desktop import Rect
 from vitrine.overlay import stage_geometry
 from vitrine.renderer import timeline as T
-from vitrine.renderer.gem_scene import SceneGeometry, backdrop_for_luminance, gem_center, glint_star
+from vitrine.renderer.gem_scene import (GlintTracker, SceneGeometry, backdrop_for_luminance, gem_center,
+                                        label_position, layer_luminance, peak)
 from vitrine.renderer.timeline import GemTimeline
 from vitrine.stage import scene_geometry
 
@@ -104,19 +105,81 @@ def test_backdrop_dims_less_on_bright_wallpapers():
     assert backdrop_for_luminance(0.4) > backdrop_for_luminance(0.7) > backdrop_for_luminance(0.95)
 
 
-def test_glint_finds_the_brightest_spot():
-    layer = np.zeros((100, 100, 4), np.uint8)
+def spot_layer(spots: list[tuple[int, int, int]], n: int = 120) -> np.ndarray:
+    """Object layer with soft bright spots (x, y, brightness 0-255) on a mid-grey body."""
+    layer = np.zeros((n, n, 4), np.uint8)
     layer[..., 3] = 255
-    layer[..., :3] = 100
-    layer[30:36, 60:66] = 255
-    f = GemTimeline()
-    f.start(0.0)
-    fr = f.frame(2.0)
-    s = glint_star(layer, fr, 10, 20, 1.0, 1.0)
-    assert s is not None and 70 <= s.x <= 76 and 50 <= s.y <= 56
-    assert glint_star(layer, fr, 10, 20, 1.0, 0.0) is None           # fx 0: no glint
-    layer[30:36, 60:66] = 150
-    assert glint_star(layer, fr, 10, 20, 1.0, 1.0) is None           # nothing bright enough
+    layer[..., :3] = 110
+    yy, xx = np.mgrid[0:n, 0:n]
+    for x, y, b in spots:
+        g = np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * 3.0 ** 2))
+        layer[..., :3] = np.maximum(layer[..., :3], (110 + (b - 110) * g)[..., None].astype(np.uint8))
+    return layer
+
+
+def test_peak_finds_the_brightest_highlight():
+    raw, smooth = layer_luminance(spot_layer([(70, 30, 255), (20, 90, 200)]))
+    x, y, m = peak(smooth, raw)
+    assert abs(x - 70) <= 2 and abs(y - 30) <= 2 and m > 0.9
+    x, y, m = peak(smooth, raw, near=(22, 88), radius=12)       # local search
+    assert abs(x - 20) <= 2 and abs(y - 90) <= 2
+
+
+def run_tracker(layers, fx=1.0, k=1.0):
+    tr = GlintTracker()
+    out = []
+    for i, lay in enumerate(layers):
+        out.append(tr.update(lay, i / 60, k, fx, 1.0))
+    return tr, out
+
+
+def test_glint_keeps_its_highlight_when_another_is_about_as_bright():
+    """Two highlights flickering in brightness (irregular outlines): the
+    prototype's argmax jumps every frame; the glint must stay put."""
+    a = spot_layer([(70, 30, 255), (20, 90, 248)])
+    b = spot_layer([(70, 30, 248), (20, 90, 255)])
+    tr, out = run_tracker([a, b] * 60)
+    vis = [o for o in out[10:] if o is not None]
+    assert len(vis) > 100
+    xs = {round(o[0] / 10) for o in vis}
+    assert len(xs) == 1 and tr.jumps == 1
+
+
+def test_glint_moves_by_fading_never_by_teleporting():
+    a = spot_layer([(70, 30, 255)])
+    b = spot_layer([(20, 90, 255), (70, 30, 140)])                # the old spot went dull
+    tr, out = run_tracker([a] * 40 + [b] * 60)
+    prev = None
+    for o in out:
+        if o is not None and prev is not None:
+            moved = math.hypot(o[0] - prev[0], o[1] - prev[1])
+            if moved > 6:                                          # a jump happened...
+                assert prev[3] < 0.05                              # ...only while invisible
+        prev = o
+    assert out[-1] is not None and abs(out[-1][0] - 20) <= 3      # ended on the new spot
+    assert tr.jumps == 2
+
+
+def test_glint_strength_ramps_and_obeys_fx():
+    a = spot_layer([(70, 30, 255)])
+    _, out = run_tracker([a] * 30)
+    ints = [0 if o is None else o[3] for o in out]
+    assert max(np.diff(ints)) < 0.3 and ints[-1] > 1.0            # fades in over several frames
+    _, out = run_tracker([a] * 30, fx=0.0)
+    assert all(o is None for o in out)
+    _, out = run_tracker([spot_layer([(70, 30, 170)])] * 30)      # nothing bright enough
+    assert all(o is None for o in out)
+    _, out = run_tracker([a] * 30 + [None] * 30)                  # object gone: fades out
+    assert out[-1] is None and out[31] is not None
+
+
+def test_name_plate_sits_under_the_ring_or_above_when_no_room():
+    geo = SceneGeometry(400, 370, 1.0, (200, 230), (200, 190), 270, (0, 0, 400, 370))
+    x, y = label_position(geo, 80, 22)
+    assert x == 160 and y > 270
+    low = SceneGeometry(400, 300, 1.0, (200, 230), (200, 190), 270, (0, 0, 400, 300))
+    x, y = label_position(low, 80, 22)
+    assert y + 22 < 190 - 60                                      # above the object
 
 
 # ------------------------------------------------------------------ GL scene
@@ -185,6 +248,23 @@ def test_bright_wallpaper_is_not_greyed(scene):
     out = img[..., :3] + (1 - img[..., 3:4])                    # over white
     ring_free = out[:120, :]                                    # above the object: rays + backdrop only
     assert ring_free.min(axis=2).mean() > 0.93
+
+
+def test_name_plate_is_drawn_and_removed(scene):
+    from vitrine.renderer.gem_scene import make_label_image
+    plain = render(scene, 2.2)
+    scene.set_label("新建 文本文档.txt", 1.0)
+    try:
+        img = render(scene, 2.2)
+    finally:
+        scene.set_label(None)
+    lab = make_label_image("新建 文本文档.txt", 1.0)
+    x, y = label_position(GEO, lab.width(), lab.height())
+    box = (slice(y + 3, y + lab.height() - 3), slice(x + 6, x + lab.width() - 6))
+    assert np.abs(img[box].astype(int) - plain[box].astype(int)).mean() > 20
+    assert (img[box][..., 3] > 150).mean() > 0.9                 # an opaque-ish plate
+    assert (img[..., :3].max(axis=2).astype(int) <= img[..., 3].astype(int) + 1).all()
+    assert np.array_equal(render(scene, 2.2), plain)             # gone again
 
 
 def test_frame_cost(scene):

@@ -191,8 +191,51 @@ class FakeShell:
         self.fetches.append(path)
         return self.img
 
-    def library(self, size=I.CACHE_SIZE):
-        return I.IconLibrary(self.enumerate, self.fetch, lambda p: self.mtimes.get(p, 0), I.LRUCache(size))
+    def library(self, size=I.CACHE_SIZE, category=lambda p: "app", thumb=None):
+        return I.IconLibrary(self.enumerate, self.fetch, lambda p: self.mtimes.get(p, 0), I.LRUCache(size),
+                             category_fn=category, thumb_fn=thumb or (lambda p, c: None))
+
+
+# ------------------------------------------------------------------ thumbnails / categories
+def test_item_category(tmp_path):
+    (tmp_path / "pics").mkdir()
+    for n in ("a.lnk", "b.EXE", "c.url", "notes.txt", "page.docx"):
+        (tmp_path / n).write_bytes(b"")
+    assert I.item_category("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") == "virtual"
+    assert I.item_category(str(tmp_path / "pics")) == "folder"
+    assert [I.item_category(str(tmp_path / n)) for n in ("a.lnk", "b.EXE", "c.url")] == ["app"] * 3
+    assert I.item_category(str(tmp_path / "notes.txt")) == "document"
+    assert I.item_category(str(tmp_path / "page.docx")) == "document"
+
+
+def test_folders_and_documents_use_their_thumbnail():
+    sh = FakeShell(["pics", "doc", "app"])
+    thumb_img = load("folder")
+    asked = []
+
+    def thumb(path, cat):
+        asked.append((path.rsplit("\\", 1)[-1], cat))
+        return thumb_img if path.endswith("pics") else None
+
+    cats = {"pics": "folder", "doc": "document", "app": "app"}
+    lib = sh.library(category=lambda p: cats[p.rsplit("\\", 1)[-1]], thumb=thumb)
+    pics, doc, app = lib.get("pics"), lib.get("doc"), lib.get("app")
+    assert asked == [("pics", "folder"), ("doc", "document")]   # apps never ask for thumbnails
+    assert pics.thumbnail and pics.category == "folder" and not pics.wants_label
+    assert pics.kind == "sdf"                                   # the folder-shaped thumbnail, not the square icon
+    assert not doc.thumbnail and doc.wants_label                # no thumbnail -> name plate
+    assert not app.thumbnail and not app.wants_label
+    assert sh.fetches == ["C:\\fake\\doc", "C:\\fake\\app"]
+
+
+def test_thumbnail_errors_fall_back_to_the_icon():
+    sh = FakeShell(["doc"])
+
+    def broken(path, cat):
+        raise OSError("handler crashed")
+
+    a = sh.library(category=lambda p: "document", thumb=broken).get("doc")
+    assert a is not None and not a.thumbnail and a.wants_label
 
 
 def test_second_get_hits_the_cache_fast():

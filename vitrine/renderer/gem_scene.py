@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 from PySide6.QtGui import QImage
 
@@ -65,24 +66,161 @@ def gem_center(frame: GemFrame, geo: SceneGeometry) -> tuple[float, float]:
     return ix + (ox - ix) * frame.s, iy + (oy - iy) * frame.s + frame.bob * geo.f
 
 
-def glint_star(layer: np.ndarray, frame: GemFrame, left: float, top: float, f: float,
-               fx: float) -> Star | None:
-    """Corner glint on the brightest spot of the object layer (prototype rule)."""
-    if frame.k <= 0.6 or fx <= 0:
-        return None
-    # lum = mean(premultiplied rgb) * alpha, in integers on every 2nd pixel
-    # (a glint is ~20 px wide, so 2 px steps cannot miss it; ~10x faster)
+def layer_luminance(layer: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(raw, smoothed) brightness of an object layer on every 2nd pixel.
+
+    lum = mean(premultiplied rgb) * alpha (the prototype's measure), 0..1.
+    The smoothed map (Gaussian, ~4 px) has one broad peak per highlight
+    instead of a speckle of single bright pixels, so its maximum moves
+    smoothly as the object turns.
+    """
     sub = layer[::2, ::2]
-    lum = sub[..., :3].sum(axis=2, dtype=np.uint32) * sub[..., 3]
-    j = int(np.argmax(lum))
-    jy, jx = divmod(j, lum.shape[1])
-    m = float(lum.flat[j]) / (3 * 255 * 255)
-    jy, jx = jy * 2, jx * 2
-    thr = GLINT_LUM + 0.2 * (1.0 - fx)          # weaker effects -> rarer glints
-    if m <= thr:
-        return None
-    g = (m - thr) / (1.0 - thr)
-    return Star(left + jx, top + jy, (4 + 20 * g) * f, (1.0, 1.0, 1.0), 1.4 * g * frame.k * fx, True)
+    raw = (sub[..., :3].sum(axis=2, dtype=np.uint32) * sub[..., 3]).astype(np.float32) / (3 * 255 * 255)
+    return raw, cv2.GaussianBlur(raw, (0, 0), 2.0)
+
+
+def peak(smooth: np.ndarray, raw: np.ndarray, near: tuple[float, float] | None = None,
+         radius: float = 0.0) -> tuple[float, float, float]:
+    """Brightest smoothed spot (x, y, raw brightness there), layer px.
+
+    With `near`, only within `radius` layer px of that point.
+    """
+    h, w = smooth.shape
+    x0 = y0 = 0
+    area = smooth
+    if near is not None:
+        cx, cy, r = near[0] / 2, near[1] / 2, max(1.0, radius / 2)
+        x0, x1 = max(0, int(cx - r)), min(w, int(cx + r) + 1)
+        y0, y1 = max(0, int(cy - r)), min(h, int(cy + r) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return near[0], near[1], 0.0
+        area = smooth[y0:y1, x0:x1]
+    j = int(np.argmax(area))
+    jy, jx = divmod(j, area.shape[1])
+    jy, jx = jy + y0, jx + x0
+    m = float(raw[max(0, jy - 1):jy + 2, max(0, jx - 1):jx + 2].max())
+    return jx * 2.0, jy * 2.0, m
+
+
+class GlintTracker:
+    """The corner glint: the prototype's "star on the brightest rim spot", made steady.
+
+    Picking the single brightest pixel every frame makes the star jump between
+    highlights (worst on irregular outlines, where several spots are about as
+    bright). Instead the glint keeps to its highlight while that stays nearly
+    the brightest, glides with it, and when another spot clearly wins it fades
+    out where it is and fades in at the new spot; it never teleports while
+    visible. Strength and size are smoothed too.
+    Positions are object-layer px (they move with the object).
+    """
+    FOLLOW_T = 0.07     # s, position / size smoothing
+    RISE_T = 0.10       # s, fade in
+    FALL_T = 0.09       # s, fade out
+    STAY = 0.80         # keep the current highlight while it has 80 % of the best
+    NEAR = 14.0         # proto px: "the same highlight" radius
+    GONE = 0.03         # below this strength the glint may move
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.x: float | None = None
+        self.y = 0.0
+        self.size = 0.0
+        self.inten = 0.0
+        self.t: float | None = None
+        self.jumps = 0
+
+    def update(self, layer: np.ndarray | None, t: float, k: float, fx: float,
+               f: float) -> tuple[float, float, float, float] | None:
+        """Advance to time `t` (s); returns (x, y, size, intensity) or None."""
+        if self.t is None or t < self.t or t - self.t > 0.25:
+            dt = 1 / 60
+            if self.t is not None and t < self.t:     # a new timeline
+                self.reset()
+        else:
+            dt = t - self.t
+        self.t = t
+        target, cand = 0.0, None
+        if layer is not None and k > 0.6 and fx > 0:
+            raw, smooth = layer_luminance(layer)
+            thr = GLINT_LUM + 0.2 * (1.0 - fx)        # weaker effects -> rarer glints
+            gx, gy, gm = peak(smooth, raw)
+            cand = (gx, gy, gm)
+            if self.x is not None:
+                lx, ly, lm = peak(smooth, raw, (self.x, self.y), self.NEAR * f)
+                if lm >= self.STAY * gm:
+                    cand = (lx, ly, lm)
+            g = max(0.0, (cand[2] - thr) / (1.0 - thr))
+            target = 1.4 * g * k * fx
+            size_target = (4 + 20 * g) * f
+        if cand is not None and target > 0:
+            far = self.x is None or math.hypot(cand[0] - self.x, cand[1] - self.y) > self.NEAR * f
+            if far and self.inten > self.GONE:
+                target = 0.0                          # fade out here first
+            else:
+                if far:                               # invisible: move freely
+                    self.x, self.y, self.size = cand[0], cand[1], size_target
+                    self.jumps += 1
+                a = 1 - math.exp(-dt / self.FOLLOW_T)
+                self.x += (cand[0] - self.x) * a
+                self.y += (cand[1] - self.y) * a
+                self.size += (size_target - self.size) * a
+        tau = self.RISE_T if target > self.inten else self.FALL_T
+        self.inten += (target - self.inten) * (1 - math.exp(-dt / tau))
+        if self.x is None or self.inten < 0.01:
+            return None
+        return self.x, self.y, self.size, self.inten
+
+
+# ------------------------------------------------------------------ name plate
+LABEL_FONT_PX = 12        # proto px
+LABEL_MAX_W = 160         # proto px of text before eliding
+LABEL_PAD = (9, 4)        # proto px
+LABEL_GAP = 30            # proto px from the ring centre down to the plate top
+
+
+def make_label_image(text: str, f: float) -> QImage:
+    """A small glassy plate with the item's name (premultiplied ARGB32)."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
+
+    font = QFont()
+    font.setFamilies(["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"])
+    font.setPixelSize(max(9, round(LABEL_FONT_PX * f)))
+    font.setWeight(QFont.Weight.Medium)
+    fm = QFontMetricsF(font)
+    shown = fm.elidedText(text, Qt.TextElideMode.ElideMiddle, LABEL_MAX_W * f)
+    px, py = LABEL_PAD[0] * f, LABEL_PAD[1] * f
+    w = math.ceil(fm.horizontalAdvance(shown) + 2 * px) + 2
+    h = math.ceil(fm.height() + 2 * py) + 2
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    r = QRectF(1, 1, w - 2, h - 2)
+    p.setPen(QPen(QColor(120, 215, 255, 150), max(1.0, f * 0.8)))
+    p.setBrush(QColor(8, 14, 34, 190))
+    p.drawRoundedRect(r, h / 2 - 1, h / 2 - 1)
+    p.setFont(font)
+    p.setPen(QColor(238, 244, 255, 245))
+    p.drawText(r, Qt.AlignmentFlag.AlignCenter, shown)
+    p.end()
+    return img
+
+
+def label_position(geo: SceneGeometry, w: int, h: int) -> tuple[int, int]:
+    """Top-left of the plate: under the base ring, or above the object when
+    the ring sits at the bottom of the window (bottom-row icons)."""
+    f = geo.f
+    x = round(geo.obj[0] - w / 2)
+    y = round(geo.ring_y + LABEL_GAP * f)
+    if y + h > geo.height - 2:
+        y = round(geo.obj[1] - 82 * f - h)
+    x = min(max(x, 0), max(0, geo.width - w))
+    y = min(max(y, 0), max(0, geo.height - h))
+    return x, y
 
 
 class GemScene:
@@ -102,11 +240,27 @@ class GemScene:
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.last_gpu_ms = 0.0
         self.glint: Star | None = None
+        self.tracker = GlintTracker()
         self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
+        self._label = None                           # (texture, w, h) of the name plate
 
     def set_icon(self, asset: icons.IconAsset) -> None:
         self.object.set_icon(asset)
         self._prev_layer = None
+        self.tracker.reset()
+
+    def set_label(self, text: str | None, f: float = 1.0) -> None:
+        """Name plate under the stand (None: no plate)."""
+        self.glw.make_current()
+        if self._label is not None:
+            self._label[0].destroy()
+            self._label = None
+        if not text:
+            return
+        img = make_label_image(text, f)
+        rgba = G.qimage_to_rgba(img).astype(np.float32) / 255.0
+        tex = G.float_texture(np.flipud(rgba))      # row 0 = bottom, like the FBOs
+        self._label = (tex, img.width(), img.height())
 
     def _glow_blend(self) -> None:
         """Glow layers: colour adds (prototype), alpha composites "over"."""
@@ -178,10 +332,14 @@ class GemScene:
         left, top = int(round(gx - L / 2)), int(round(gy - L / 2))
         # glint from the previous frame's layer: reading this frame's back now
         # would stall the GPU in the middle of the frame (16 ms late is invisible)
-        self.glint = None
         prev = self._prev_layer
-        if prev is not None and prev.shape[0] == L and frame.k > 0.6 and fx > 0:
-            self.glint = glint_star(prev, frame, left, top, f, fx)
+        if prev is not None and prev.shape[0] != L:
+            prev = None
+        spot = self.tracker.update(prev, frame.tau, frame.k, fx, f)
+        self.glint = None
+        if spot is not None:
+            x, y, size, inten = spot
+            self.glint = Star(left + x, top + y, size, (1.0, 1.0, 1.0), inten, True)
 
         ox, oy = geo.obj
         back = [Star(ox + s.x * f, geo.ring_y + s.y * f, s.size * f, s.col, s.inten, s.front)
@@ -242,6 +400,23 @@ class GemScene:
         # -- bloom
         if fx > 0:
             self._bloom(W, H, f, fx)
+
+        # -- name plate (after the bloom: text stays crisp)
+        if self._label is not None and frame.k > 0:
+            tex, lw, lh = self._label
+            lx, ly = label_position(geo, lw, lh)
+            ly += round(8 * f * (1 - frame.k))       # rises into place with the pop
+            self.S.bind()
+            self._over_blend()
+            g.glViewport(lx, H - (ly + lh), lw, lh)
+            b = self.blit
+            b.bind()
+            self._bind_tex(0, tex.textureId())
+            b.setUniformValue1i("u_src", 0)
+            b.setUniformValue1f("u_opacity", float(frame.k))
+            self.tri.draw()
+            b.release()
+            self.S.release()
 
         # -- make it valid premultiplied alpha
         g.glDisable(GL_BLEND)
@@ -315,6 +490,9 @@ class GemScene:
         if not self.glw.ctx.makeCurrent(self.glw.surface):
             return
         self.object.close()
+        if self._label is not None:
+            self._label[0].destroy()
+            self._label = None
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.fx_back = self.fx_front = self.blit = self.bloom = self.finish = None
         self.tri.vao.destroy()

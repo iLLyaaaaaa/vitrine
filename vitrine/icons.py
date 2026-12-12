@@ -36,6 +36,12 @@ _user32 = ctypes.WinDLL("user32")
 SIIGBF_RESIZETOFIT = 0x00
 SIIGBF_BIGGERSIZEOK = 0x01
 SIIGBF_ICONONLY = 0x04
+SIIGBF_THUMBNAILONLY = 0x08
+
+# what kind of desktop item: decides thumbnail vs icon and the name plate
+APP_EXTENSIONS = {".lnk", ".url", ".exe", ".appref-ms", ".msc", ".bat", ".cmd", ".com", ".scr", ".pif"}
+THUMB_CATEGORIES = ("folder", "document")
+SAME_AS_ICON = 4.0     # mean |difference| (0-255) below which a folder "thumbnail" is just its icon
 
 
 class SIZE(ctypes.Structure):
@@ -135,6 +141,58 @@ def fetch_icon(parsing_name: str, size: int = 256) -> IconImage:
         return _hbitmap_to_icon(hbm)
     finally:
         _gdi32.DeleteObject(hbm)
+
+
+def item_category(parsing_name: str) -> str:
+    """"virtual" (This PC, Recycle Bin...), "folder", "app" (shortcuts, programs) or "document"."""
+    if parsing_name.startswith("::"):
+        return "virtual"
+    if os.path.isdir(parsing_name):
+        return "folder"
+    if os.path.splitext(parsing_name)[1].lower() in APP_EXTENSIONS:
+        return "app"
+    return "document"
+
+
+def _get_image(parsing_name: str, size: int, flags: int) -> IconImage:
+    factory = POINTER(IShellItemImageFactory)()
+    _shell32.SHCreateItemFromParsingName(
+        parsing_name, None, byref(IShellItemImageFactory._iid_), byref(factory)
+    )
+    hbm = factory.GetImage(SIZE(size, size), flags)
+    try:
+        return _hbitmap_to_icon(hbm)
+    finally:
+        _gdi32.DeleteObject(hbm)
+
+
+def _premul_small(img: IconImage, n: int = 64) -> np.ndarray:
+    rgba = cv2.resize(img.rgba, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32)
+    rgba[..., :3] *= rgba[..., 3:4] / 255.0
+    return rgba
+
+
+def fetch_thumbnail(parsing_name: str, category: str, size: int = 256) -> IconImage | None:
+    """The item's real thumbnail (photo, page preview, folder with its contents), or None.
+
+    Folders without previewable contents still get a "thumbnail" that is just
+    the plain folder; that counts as none, so the caller can show the name.
+    """
+    try:
+        thumb = _get_image(parsing_name, size, SIIGBF_THUMBNAILONLY)
+    except Exception:            # COMError: no thumbnail handler, empty item, offline...
+        return None
+    if thumb.content_bbox is None:
+        return None
+    if category == "folder":
+        try:
+            icon = _get_image(parsing_name, size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+        except Exception:
+            return thumb
+        diff = float(np.abs(_premul_small(thumb) - _premul_small(icon)).mean())
+        if diff < SAME_AS_ICON:
+            return None
+    return thumb
 
 
 def _hbitmap_to_icon(hbm) -> IconImage:
@@ -415,6 +473,13 @@ class IconAsset:
     source_size: int                  # content size before fitting, px
     process_ms: float = 0.0
     fetch_ms: float = 0.0
+    category: str = "app"             # see item_category()
+    thumbnail: bool = False           # rgba is the item's thumbnail, not its icon
+
+    @property
+    def wants_label(self) -> bool:
+        """Folders and documents without a thumbnail all look alike: show their name."""
+        return self.category in THUMB_CATEGORIES and not self.thumbnail
 
     @property
     def small_source(self) -> bool:
@@ -508,6 +573,9 @@ class IconLibrary:
     fetch_fn: Callable[[str], IconImage] = field(default=lambda p: fetch_icon(p, ICON_SIZE))
     mtime_fn: Callable[[str], int] = field(default=lambda p: file_mtime(p))
     cache: LRUCache = field(default_factory=LRUCache)
+    category_fn: Callable[[str], str] = field(default=lambda p: item_category(p))
+    thumb_fn: Callable[[str, str], IconImage | None] = field(
+        default=lambda p, cat: fetch_thumbnail(p, cat, ICON_SIZE))
 
     def __post_init__(self):
         self._by_name: dict[str, list[ShellEntry]] | None = None
@@ -542,9 +610,19 @@ class IconLibrary:
         if asset is not None:
             return asset
         t0 = time.perf_counter()
-        img = self.fetch_fn(entry.parsing_name)
+        category = self.category_fn(entry.parsing_name)
+        img = None
+        if category in THUMB_CATEGORIES:
+            try:
+                img = self.thumb_fn(entry.parsing_name, category)
+            except Exception:
+                log.debug("thumbnail failed for %r", name, exc_info=True)
+        thumbnail = img is not None
+        if img is None:
+            img = self.fetch_fn(entry.parsing_name)
         fetch_ms = (time.perf_counter() - t0) * 1000
         asset = process_icon(img, entry.display_name)
         asset.fetch_ms = fetch_ms
+        asset.category, asset.thumbnail = category, thumbnail
         self.cache.put(key, asset)
         return asset
