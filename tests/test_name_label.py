@@ -294,15 +294,27 @@ def test_size_follows_the_name_and_the_blank_area():
     assert lay.px * N.LINE_GAP <= box.max_h
 
 
-def test_crowded_icon_puts_the_name_where_it_covers_least():
-    """Logo filling the page (Excel, PowerPoint): over it as little as possible."""
+def test_crowded_icon_puts_the_name_in_the_middle_on_a_plate():
+    """Logo filling the page (Excel, PowerPoint): no squeezing into a crack:
+    the name goes centred on the icon, normal size, with the plate."""
     xl = page()
-    xl[60:200, 75:185] = (30, 140, 70, 255)                       # the logo (less than the page)
-    _, lay, rect = block(xl, "资料.xlsx")
-    centre = (128 - (rect[2] - rect[0]) / 2, 128 - (rect[3] - rect[1]) / 2,
-              128 + (rect[2] - rect[0]) / 2, 128 + (rect[3] - rect[1]) / 2)
-    assert covered(xl, rect) < 0.5 * covered(xl, centre)
-    assert not lay.elided
+    xl[36:126, 60:196] = (30, 140, 70, 255)                       # a two-tone logo, leaving only cracks
+    xl[126:216, 60:196] = (20, 100, 50, 255)
+    box, lay, _ = block(xl, "1234.xlsx")
+    assert box.plate and abs(box.cx / S - 128) < 4 and abs(box.cy / S - 128) < 30
+    assert not lay.elided and lay.px >= 56
+    assert N.make_label("1234.xlsx", xl) is not None
+
+
+def test_faint_lines_and_hairlines_are_blank_but_dense_detail_is_not():
+    pg = page(range(30, 200, 9), line_lum=200)                    # faint ruled lines
+    pg[60:62, 60:200, :3] = 60                                    # one dark hairline (a dog-ear's edge)
+    assert N.blank_map(pg)[40:190, 70:190].all()
+    rng = np.random.default_rng(1)
+    pg[60:150, 50:206, :3] = rng.integers(0, 255, (90, 156, 3))   # photo-like detail
+    assert not N.blank_map(pg)[70:140, 70:190].any()
+    txt = page(range(60, 150, 8))                                 # a page preview's dark text lines
+    assert not N.blank_map(txt)[70:140, 70:190].any()
 
 
 def test_short_names_are_never_cut_to_nothing():

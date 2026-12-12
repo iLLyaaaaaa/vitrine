@@ -229,6 +229,20 @@ def test_folders_and_documents_use_their_thumbnail():
     assert sh.fetches == ["C:\\fake\\doc", "C:\\fake\\app"]
 
 
+def test_photos_and_videos_showing_themselves_get_no_name():
+    sh = FakeShell(["cat.png", "clip.MP4", "report.docx", "pics", "noprev.jpg"])
+    thumb_img = load("rounded_square")
+    lib = sh.library(category=lambda p: "folder" if p.endswith("pics") else "document",
+                     thumb=lambda p, c: None if p.endswith("noprev.jpg") else thumb_img)
+    png, mp4, docx, pics, noprev = (lib.get(n) for n in ("cat.png", "clip.MP4", "report.docx", "pics", "noprev.jpg"))
+    assert png.media and not png.wants_label                    # the picture is its own label
+    assert mp4.media and not mp4.wants_label
+    assert docx.thumbnail and not docx.media and docx.wants_label   # a page preview keeps the name
+    assert pics.thumbnail and not pics.media and pics.wants_label   # so does a folder's contents preview
+    assert not noprev.thumbnail and noprev.wants_label          # an image without a preview shows a system icon
+    assert I.is_media("C:\\a\\b.HEIC") and not I.is_media("C:\\a\\b.pdf")
+
+
 def test_thumbnail_errors_fall_back_to_the_icon():
     sh = FakeShell(["doc"])
 

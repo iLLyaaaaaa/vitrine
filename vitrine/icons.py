@@ -143,6 +143,16 @@ def fetch_icon(parsing_name: str, size: int = 256) -> IconImage:
         _gdi32.DeleteObject(hbm)
 
 
+MEDIA_EXTENSIONS = frozenset(
+    ".jpg .jpeg .jfif .png .gif .bmp .tif .tiff .webp .heic .heif .avif .ico .svg .raw .dng .cr2 .nef .arw "
+    ".psd .mp4 .m4v .mov .avi .mkv .wmv .webm .flv .mpg .mpeg .3gp .ts .m2ts".split())
+
+
+def is_media(parsing_name: str) -> bool:
+    """A picture or a video: its thumbnail is the content itself."""
+    return os.path.splitext(parsing_name)[1].lower() in MEDIA_EXTENSIONS
+
+
 def item_category(parsing_name: str) -> str:
     """"virtual" (This PC, Recycle Bin...), "folder", "app" (shortcuts, programs) or "document"."""
     if parsing_name.startswith("::"):
@@ -512,14 +522,16 @@ class IconAsset:
     fetch_ms: float = 0.0
     category: str = "app"             # see item_category()
     thumbnail: bool = False           # rgba is the item's thumbnail, not its icon
+    media: bool = False               # ...and that thumbnail is the picture or video itself
     generic: bool = False             # see has_generic_icon()
 
     @property
     def wants_label(self) -> bool:
         """Folders, documents and shortcuts to them: system icons or thumbnails, which
-        say little about which item it is, so the name printed on the face does. With or without
-        a thumbnail (a photo or a page preview is not its name either)."""
-        return self.generic
+        say little about which item it is, so the name printed on the face does. A page
+        preview or a folder's contents preview still gets the name; a photo's or a video's own
+        thumbnail does not (the picture already looks like nothing else)."""
+        return self.generic and not self.media
 
     @property
     def small_source(self) -> bool:
@@ -665,6 +677,7 @@ class IconLibrary:
         asset = process_icon(img, entry.display_name)
         asset.fetch_ms = fetch_ms
         asset.category, asset.thumbnail = category, thumbnail
+        asset.media = thumbnail and category == "document" and is_media(entry.parsing_name)
         try:
             asset.generic = bool(self.generic_fn(entry.parsing_name, category))
         except Exception:
