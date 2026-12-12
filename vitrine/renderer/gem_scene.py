@@ -223,7 +223,9 @@ class StageScene:
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.blit = self.bloom = self.finish = None
         self.tri.vao.destroy()
-        self.timer.q.destroy()
+        # drop the timer query while the context is current; calling destroy() on it
+        # first makes its later deletion crash (seen once scenes were freed, S7)
+        self.timer.q = None
 
     def _glow_blend(self) -> None:
         """Glow layers: colour adds (prototype), alpha composites "over"."""

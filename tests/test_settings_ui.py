@@ -1,0 +1,120 @@
+"""Settings window and tray drive the controller; the preview plays one show with the real GL."""
+from __future__ import annotations
+
+import random
+import time
+
+import numpy as np
+import pytest
+
+from vitrine import config as C
+from test_app import MON, FakeStage
+
+
+class FakeAutostart:
+    def __init__(self, fail=False):
+        self.on, self.fail, self.calls = False, fail, []
+
+    def is_enabled(self):
+        return self.on
+
+    def set_enabled(self, on):
+        self.calls.append(on)
+        if self.fail:
+            raise PermissionError("denied")
+        self.on = on
+
+
+@pytest.fixture
+def ctl(tmp_path):
+    from test_app import Env
+    from vitrine.app import AppController
+    from vitrine.hover import HoverController
+    hover = HoverController(env=Env())
+    c = AppController(C.Config(), hover, stage=FakeStage(), save_path=tmp_path / "c.json",
+                      rng=random.Random(1), monitor_at=lambda x, y: MON)
+    yield c
+    hover.stop()
+
+
+def test_controls_update_settings(ctl):
+    from vitrine.settings_ui import SettingsWindow
+    auto = FakeAutostart()
+    w = SettingsWindow(ctl, None, autostart_mod=auto)
+    w.style_box.setCurrentIndex(C.STYLE_CHOICES.index("holo"))
+    w.fx_slider.setValue(30)
+    w.dwell_slider.setValue(12)
+    w.size_group.button(0).click()
+    w.fps_group.button(0).click()
+    assert ctl.cfg == C.Config(style="holo", fx=30, dwell_ms=1200, size="small", fps=30)
+    assert ctl.stage.style == "holo" and ctl.stage.fx == pytest.approx(0.3)
+    assert w.fx_label.text() == "30%" and w.dwell_label.text() == "1.2 秒"
+    w.autostart_box.setChecked(True)
+    assert auto.on and auto.calls == [True]
+    w.autostart_box.setChecked(False)
+    assert not auto.on
+    assert not w.preview_button.isEnabled()     # no stage -> no preview
+    w.shutdown()
+
+
+def test_autostart_failure_reverts_the_box(ctl, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from vitrine.settings_ui import SettingsWindow
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    w = SettingsWindow(ctl, None, autostart_mod=FakeAutostart(fail=True))
+    w.autostart_box.setChecked(True)
+    assert not w.autostart_box.isChecked()
+
+
+def test_window_follows_tray_changes(ctl):
+    from vitrine.settings_ui import SettingsWindow
+    from vitrine.tray import Tray
+    w = SettingsWindow(ctl, None, autostart_mod=FakeAutostart())
+    tray = Tray(ctl)
+    tray.style_actions["random"].trigger()
+    assert ctl.cfg.style == "random"
+    assert w.style_box.currentData() == "random"
+    w.style_box.setCurrentIndex(C.STYLE_CHOICES.index("card"))
+    assert tray.style_actions["card"].isChecked()
+    tray.pause_action.trigger()
+    assert ctl.paused and tray.pause_action.text() == "继续" and "已暂停" in tray.icon.toolTip()
+    tray.pause_action.trigger()
+    assert not ctl.paused and tray.pause_action.text() == "暂停"
+
+
+def test_preview_geometry_fits():
+    from vitrine.settings_ui import preview_geometry
+    g = preview_geometry(680, 620)
+    assert g.window.left >= 0 and g.window.top >= 0 and g.window.right <= 680 and g.window.bottom <= 620
+    o = g.object_rect
+    assert o.left >= 0 and o.top >= 0 and o.right <= 680 and o.bottom <= 620
+    assert g.shifted == ""
+
+
+@pytest.mark.parametrize("style", C.STYLES)
+def test_preview_plays_once_with_real_gl(ctl, style, monkeypatch):
+    from vitrine import settings_ui as S
+    from vitrine.renderer.gl import OffscreenGL, qimage_to_rgba
+    monkeypatch.setattr(S, "PREVIEW_HOLD_S", 1.2)
+
+    class GLStage:
+        glw = OffscreenGL(16, 16, 0)
+
+    w = S.SettingsWindow(ctl, GLStage(), autostart_mod=FakeAutostart())
+    ctl.update(style=style)
+    w.play_preview()
+    pv = w.preview
+    assert pv.playing and pv.style == style
+    from PySide6.QtCore import QCoreApplication
+    deadline = time.monotonic() + 6
+    peak = 0.0
+    while pv.playing and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        if pv.image is not None:
+            peak = max(peak, float(qimage_to_rgba(pv.image)[..., 3].mean()))
+        time.sleep(0.01)
+    assert not pv.playing, "preview should stop after one show"
+    assert pv.frames > 10 and peak > 5        # something visible was drawn
+    assert not pv.timer.isActive()            # idle: no timer
+    w.shutdown()
+    GLStage.glw.close()

@@ -1,0 +1,113 @@
+"""Settings, kept in %APPDATA%\\Vitrine\\config.json.
+
+Every field is validated on load: a missing, unknown or out-of-range value
+falls back to (or is clamped into) its default range, and a broken file is
+moved aside as config.json.bad so it never stops Vitrine from starting.
+Writes go to a temp file first and are then swapped in, so a crash mid-write
+cannot leave a half-written config.
+
+Set VITRINE_HOME to use another folder (tests, a second copy).
+Start-with-Windows is not stored here: the registry Run value is the truth
+(see autostart.py).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+STYLES = ("gem", "card", "holo")
+STYLE_CHOICES = STYLES + ("random",)
+SIZES = ("small", "medium", "large")
+FPS_CHOICES = (30, 60)
+DWELL_MIN, DWELL_MAX, DWELL_STEP = 300, 1500, 100
+
+
+def home() -> Path:
+    env = os.environ.get("VITRINE_HOME")
+    if env:
+        return Path(env)
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return Path(base) / "Vitrine"
+
+
+def config_path() -> Path:
+    return home() / "config.json"
+
+
+def log_dir() -> Path:
+    return home() / "logs"
+
+
+@dataclass(frozen=True)
+class Config:
+    style: str = "gem"          # gem / card / holo / random
+    fx: int = 100               # effect strength, 0-100 %
+    dwell_ms: int = 600         # 300-1500, steps of 100
+    size: str = "medium"        # small / medium / large
+    fps: int = 60               # 30 / 60
+
+    def validated(self) -> "Config":
+        d = Config()
+        style = self.style if self.style in STYLE_CHOICES else d.style
+        size = self.size if self.size in SIZES else d.size
+        try:
+            fps = int(self.fps)
+        except (TypeError, ValueError):
+            fps = d.fps
+        fps = fps if fps in FPS_CHOICES else d.fps
+        try:
+            fx = max(0, min(100, int(round(float(self.fx)))))
+        except (TypeError, ValueError):
+            fx = d.fx
+        try:
+            dwell = int(round(float(self.dwell_ms) / DWELL_STEP)) * DWELL_STEP
+            dwell = max(DWELL_MIN, min(DWELL_MAX, dwell))
+        except (TypeError, ValueError):
+            dwell = d.dwell_ms
+        return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps)
+
+    def with_(self, **changes) -> "Config":
+        return replace(self, **changes).validated()
+
+    @staticmethod
+    def from_dict(data: dict) -> "Config":
+        known = {k: data[k] for k in Config.__dataclass_fields__ if k in data}
+        return Config(**known).validated()
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or config_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Config()
+    except OSError as ex:
+        log.warning("cannot read %s (%s), using defaults", path, ex)
+        return Config()
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except ValueError as ex:
+        bad = path.with_suffix(".json.bad")
+        log.warning("config %s is broken (%s): moved to %s, using defaults", path, ex, bad.name)
+        try:
+            os.replace(path, bad)
+        except OSError:
+            pass
+        return Config()
+    return Config.from_dict(data)
+
+
+def save(cfg: Config, path: Path | None = None) -> None:
+    path = path or config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(asdict(cfg.validated()), indent=2, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, path)

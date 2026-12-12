@@ -227,4 +227,4 @@ class ObjectRenderer:
         self._big = self._out = None
         self.obj_prog = self.down_prog = None
         self.tri.vao.destroy()
-        self.timer.q.destroy()
+        self.timer.q = None          # not destroy(): see gem_scene._close_common

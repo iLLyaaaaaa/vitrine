@@ -171,6 +171,15 @@ class GemStage(QObject):
     def set_fx(self, fx: float) -> None:
         self.fx = max(0.0, min(1.0, fx))
 
+    def set_fps(self, fps: int) -> None:
+        self.timer.setInterval(max(1, round(1000 / fps)))
+
+    def warm(self, styles=STYLES) -> None:
+        """Build the scenes for `styles` now, so their first hover does not wait."""
+        for s in styles:
+            if s not in self._scenes:
+                self._scenes[s] = make_style(s, self.glw)
+
     # ------------------------------------------------------------ frames
     def _render(self, now: float) -> None:
         frame = self.timeline.frame(now, self.fx)
