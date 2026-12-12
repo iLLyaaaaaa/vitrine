@@ -40,7 +40,7 @@ uniform float u_label_cu;   // the name's horizontal centre, texture u
 uniform float u_sweep;      // glint band position; < -9 = off
 uniform float u_sweep_gain; // effect strength for the glint band
 uniform float u_zoom;       // object scale in the layer (pop: icon size -> 1)
-uniform int   u_look;       // 0 = prototype badge, 1 = acrylic plaque
+uniform int   u_look;       // 0 = prototype badge, 1 = acrylic plaque, 2 = hologram (S6)
 uniform float u_margin;     // clear border around the icon outline, world (acrylic)
 uniform float u_bound;      // bounding sphere radius, world
 
@@ -204,6 +204,23 @@ void main() {
         float s = p.x * 0.7 + p.y * 0.7;
         band = (exp(-sq((s - u_sweep) / 0.14)) * 1.6 +
                 exp(-sq((s - u_sweep - 0.3) / 0.04)) * 1.2) * u_sweep_gain;
+    }
+
+    if (u_look == 2) {
+        // -- hologram (styles.py render_holo, v2): the icon's own colours x 0.55
+        // with a light cyan tint, nearly opaque; cyan sides, rim and edge line
+        const vec3 cyan = vec3(0.25, 0.85, 1.0);
+        vec4 t = n.z >= 0.0 ? tf : tb;
+        float lum = dot(t.rgb, vec3(0.3, 0.55, 0.15));
+        vec3 face = t.rgb * 0.55 + cyan * (0.07 + 0.25 * lum);
+        float rim = pow(1.0 - nv, 2.5);
+        // near the outline (the prototype's square: max(|x|, |y|) 0.80 .. 0.96)
+        float dw = sd2(vec2(p.x, -p.y) * u_k) / u_k;
+        float edge_xy = smooth01(-0.20, -0.04, dw);
+        vec3 c = face * (wf + wb) + cyan * ws + cyan * (rim * 0.7 + edge_xy * 0.45);
+        float a = clamp(0.93 + 0.07 * lum + ws * 0.3 + rim * 0.2, 0.0, 1.0);
+        frag = vec4(lin2srgb(1.0 - exp(-c * 1.25)) * a, a);
+        return;
     }
 
     if (u_look == 1) {

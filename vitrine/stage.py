@@ -1,7 +1,8 @@
 """The live stage: hover events -> timeline -> scene -> overlay window.
 
-Styles (S5): "gem" (GemScene + GemTimeline) and "card" (CardScene +
-CardTimeline). Each style's scene is built on first use and kept.
+Styles: "gem" (GemScene + GemTimeline), "card" (S5: CardScene +
+CardTimeline) and "holo" (S6: HoloScene + HoloTimeline). Each style's
+scene is built on first use and kept.
 
 One overlay window, one offscreen GL context. A precise Qt timer drives
 frames while something is on stage and stops when the retract has finished,
@@ -26,7 +27,7 @@ from .renderer.gem_scene import GemScene, SceneGeometry, backdrop_for_luminance
 from .renderer.gl import OffscreenGL
 from .renderer.timeline import GemTimeline
 
-STYLES = ("gem", "card")
+STYLES = ("gem", "card", "holo")
 
 
 def make_style(style: str, glw: OffscreenGL):
@@ -35,6 +36,10 @@ def make_style(style: str, glw: OffscreenGL):
         from .renderer.card_scene import CardScene
         from .renderer.card_timeline import CardTimeline
         return CardScene(glw), CardTimeline
+    if style == "holo":
+        from .renderer.holo_scene import HoloScene
+        from .renderer.holo_timeline import HoloTimeline
+        return HoloScene(glw), HoloTimeline
     if style == "gem":
         return GemScene(glw), GemTimeline
     raise ValueError(f"unknown style {style!r}")
@@ -150,7 +155,7 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style == "gem" else "")
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style in ("gem", "holo") else "")
         return f"{self.style}: {asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px"
 
     def hide(self) -> None:

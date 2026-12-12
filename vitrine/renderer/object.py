@@ -48,7 +48,7 @@ class ShapeParams:
 
     def __init__(self, asset: icons.IconAsset, half_thickness: float | None = None,
                  bevel: float = gem.BEVEL, force_sdf: bool = False, look: str = "acrylic") -> None:
-        if look not in gem.LOOKS:
+        if look not in gem.LOOKS + ("holo",):
             raise ValueError(f"unknown look {look!r}")
         self.look = look
         box = asset.box or icons.RoundedBox(0.0, 0.0, 0.88, 0.88, 0.3)
@@ -59,7 +59,14 @@ class ShapeParams:
         self.k = max(box.hx, box.hy)
         # bevel scales with the shape's deepest inside distance (plan 3.2, S2 note)
         inscribed = asset.inscribed if asset.inscribed > 0 else min(box.hx, box.hy)
-        if look == "proto":
+        if look == "holo":
+            # hologram (S6): a thin plate in the icon's outline, slightly rounded edges
+            from .styles import holo
+            self.half_thickness = holo.HALF_THICKNESS if half_thickness is None else half_thickness
+            self.bevel = holo.EDGE_ROUND
+            self.margin = 0.0
+            self.bound = 1.45
+        elif look == "proto":
             self.half_thickness = gem.HALF_THICKNESS if half_thickness is None else half_thickness
             self.bevel = bevel * min(1.0, inscribed / self.k)
             self.margin = 0.0
@@ -178,7 +185,7 @@ class ObjectRenderer:
                           ("u_margin", s.margin), ("u_bound", s.bound)):
             p.setUniformValue1f(name, float(val))
         p.setUniformValue1i("u_kind", s.kind)
-        p.setUniformValue1i("u_look", 0 if s.look == "proto" else 1)
+        p.setUniformValue1i("u_look", {"proto": 0, "acrylic": 1, "holo": 2}[s.look])
         p.setUniformValue("u_box", *[float(x) for x in s.box])
         p.setUniformValue("u_edge", *s.edge)
         self.icon_tex.bind(0)

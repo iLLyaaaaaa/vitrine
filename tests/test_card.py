@@ -243,13 +243,13 @@ def test_stage_builds_either_style(app):
     from vitrine.renderer.card_scene import CardScene
     from vitrine.renderer.gl import OffscreenGL
     from vitrine.stage import STYLES, make_style
-    assert STYLES == ("gem", "card")
+    assert STYLES == ("gem", "card", "holo")
     glw = OffscreenGL(16, 16, 0)
     sc, cls = make_style("card", glw)
     try:
         assert isinstance(sc, CardScene) and cls is CardTimeline
         with pytest.raises(ValueError):
-            make_style("holo", glw)
+            make_style("neon", glw)
     finally:
         sc.close()
         glw.close()

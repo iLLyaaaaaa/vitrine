@@ -1,11 +1,13 @@
 """Vitrine entry point.
 
 Hover the desktop icons and the stage pops up: the gem stand (S4: pop ->
-turntable -> retract) or the card draw (S5: rise -> charge -> flip -> show).
+turntable -> retract), the card draw (S5: rise -> charge -> flip -> show) or
+the hologram (S6: projected from the bottom up, turning, one short glitch).
 Every show / hide / skip, and each stage's frame timing, is logged.
 
     .venv\\Scripts\\python main.py                 # gem, dwell 600 ms, medium size, effects 100 %
     .venv\\Scripts\\python main.py --style card    # the card draw
+    .venv\\Scripts\\python main.py --style holo    # the hologram
     .venv\\Scripts\\python main.py --fx 50 --size large --cpu
     .venv\\Scripts\\python main.py --debug         # the S1 debug box instead of the gem
 
@@ -31,12 +33,12 @@ from vitrine.overlay import CpuMeter, DebugBox, stage_geometry
 def main(argv: list[str] | None = None) -> int:
     if not sys.stdout.isatty():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    ap = argparse.ArgumentParser(description="Vitrine (S5: gem stand / card draw on hover)")
+    ap = argparse.ArgumentParser(description="Vitrine (S6: gem stand / card draw / hologram on hover)")
     ap.add_argument("--dwell", type=int, default=600, help="ms to rest on an icon (300-1500)")
     ap.add_argument("--size", choices=("small", "medium", "large"), default="medium")
     ap.add_argument("--fx", type=int, default=100, help="effect strength 0-100 %%")
     ap.add_argument("--fps", type=int, choices=(30, 60), default=60)
-    ap.add_argument("--style", choices=("gem", "card"), default="gem", help="display style")
+    ap.add_argument("--style", choices=("gem", "card", "holo"), default="gem", help="display style")
     ap.add_argument("--debug", action="store_true", help="show the S1 debug box instead of the gem")
     ap.add_argument("--cpu", action="store_true", help="print process CPU every 5 s")
     args = ap.parse_args(argv)
