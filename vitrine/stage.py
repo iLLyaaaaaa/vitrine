@@ -116,8 +116,7 @@ class GemStage(QObject):
         if asset is None:
             return "no icon"
         load_ms = (time.perf_counter() - t0) * 1000
-        self.scene.set_icon(asset)
-        self.scene.set_label(asset.name if asset.wants_label else None, geo.f)
+        self.scene.set_icon(asset)            # with the name on its face for generic icons
         # how bright is the wallpaper here? (only measurable while we are hidden)
         if not self.window.isVisible():
             lum = screen_luminance(geo.window)
@@ -131,7 +130,7 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name plate" if asset.wants_label else "")
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label else "")
         return f"{asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px"
 
     def hide(self) -> None:

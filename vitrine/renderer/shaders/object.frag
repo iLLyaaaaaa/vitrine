@@ -33,6 +33,8 @@ uniform float u_step;       // ray step factor (1 for exact SDFs)
 uniform sampler2D u_icon;   // premultiplied linear RGBA, mipmapped
 uniform sampler2D u_sdf;    // signed distance, icon units (R16F)
 uniform vec3  u_edge;       // fallback edge colour, linear
+uniform sampler2D u_label;  // the item's name over the icon (premultiplied linear), same uv
+uniform int   u_label_on;   // 0 none, 1 front only, 2 front and (mirrored-uv) back
 
 uniform float u_sweep;      // glint band position; < -9 = off
 uniform float u_sweep_gain; // effect strength for the glint band
@@ -178,6 +180,18 @@ void main() {
     float ub = u_kind == 0 ? (1.0 - p.x * u_k) * 0.5 : uf;
     vec4 tf = icon_tex(vec2(uf, vf));
     vec4 tb = icon_tex(vec2(ub, vf));
+    // The name, printed over the icon. The front reads normally. A box's back
+    // samples mirrored uv (ub), which reads normally from behind too; a
+    // distance-field back shows the icon as through glass (unmirrored uv), so
+    // its name would be a mirror image there: no name on that back.
+    if (u_label_on > 0) {
+        vec4 lf = texture(u_label, clamp(vec2(uf, vf), 0.0, 1.0));
+        tf = lf + tf * (1.0 - lf.a);
+        if (u_label_on == 2) {
+            vec4 lb = texture(u_label, clamp(vec2(ub, vf), 0.0, 1.0));
+            tb = lb + tb * (1.0 - lb.a);
+        }
+    }
     vec3 edge = edge_colour(p, vec2(uf, vf));
 
     float F = 0.05 + 0.95 * pow(1.0 - nv, 5.0);

@@ -31,12 +31,15 @@ def srgb_to_linear(c: np.ndarray) -> np.ndarray:
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
+_SRGB_LUT = srgb_to_linear(np.arange(256, dtype=np.float64) / 255.0).astype(np.float32)
+
+
 def icon_texture_data(rgba: np.ndarray) -> np.ndarray:
     """Straight sRGB uint8 -> premultiplied linear float (what the prototype samples)."""
-    f = rgba.astype(np.float32) / 255.0
-    out = np.empty_like(f)
-    out[..., :3] = srgb_to_linear(f[..., :3]) * f[..., 3:4]
-    out[..., 3] = f[..., 3]
+    alpha = rgba[..., 3:4].astype(np.float32) / 255.0
+    out = np.empty(rgba.shape, np.float32)
+    out[..., :3] = _SRGB_LUT[rgba[..., :3]] * alpha
+    out[..., 3:] = alpha
     return out
 
 
@@ -84,6 +87,7 @@ class ObjectRenderer:
         self.timer = G.GpuTimer()
         self.icon_tex = None
         self.sdf_tex = None
+        self.label_tex = None
         self.shape: ShapeParams | None = None
         self._size = 0
         self._big = self._out = None
@@ -92,11 +96,16 @@ class ObjectRenderer:
         self._dummy_sdf = G.float_texture(np.ones((1, 1), np.float32))
 
     # ------------------------------------------------------------ icon
-    def set_icon(self, asset: icons.IconAsset, force_sdf: bool = False, look: str | None = None) -> None:
+    def set_icon(self, asset: icons.IconAsset, force_sdf: bool = False, look: str | None = None,
+                 label: np.ndarray | None = None) -> None:
+        """`label`: straight RGBA (any square size) printed over the icon's front
+        (name_label.make_label), or None."""
         self.glw.make_current()
         self._free_icon()
         self.shape = ShapeParams(asset, force_sdf=force_sdf, look=look or self.look)
         self.icon_tex = G.float_texture(icon_texture_data(asset.rgba), mipmaps=True)
+        if label is not None:
+            self.label_tex = G.float_texture(icon_texture_data(label), mipmaps=True)
         if self.shape.kind == 1:
             field = asset.sdf if asset.sdf is not None else \
                 icons.signed_distance(asset.rgba[..., 3] >= icons.SHAPE_ALPHA)
@@ -105,10 +114,17 @@ class ObjectRenderer:
                   "sdf" if self.shape.kind else "box", self.shape.k, self.shape.bevel)
 
     def _free_icon(self) -> None:
-        for t in (self.icon_tex, self.sdf_tex):
+        for t in (self.icon_tex, self.sdf_tex, self.label_tex):
             if t is not None:
                 t.destroy()
-        self.icon_tex = self.sdf_tex = None
+        self.icon_tex = self.sdf_tex = self.label_tex = None
+
+    @property
+    def label_mode(self) -> int:
+        """u_label_on: 0 none, 1 front only (distance field), 2 front and back (box)."""
+        if self.label_tex is None or self.shape is None:
+            return 0
+        return 2 if self.shape.kind == 0 else 1
 
     # ------------------------------------------------------------ targets
     def _ensure_targets(self, size: int) -> None:
@@ -161,8 +177,11 @@ class ObjectRenderer:
         p.setUniformValue("u_edge", *s.edge)
         self.icon_tex.bind(0)
         (self.sdf_tex or self._dummy_sdf).bind(1)
+        (self.label_tex or self._dummy_sdf).bind(2)
         p.setUniformValue1i("u_icon", 0)
         p.setUniformValue1i("u_sdf", 1)
+        p.setUniformValue1i("u_label", 2)
+        p.setUniformValue1i("u_label_on", self.label_mode)
         self.tri.draw()
         p.release()
         self._big.release()

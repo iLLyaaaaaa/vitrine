@@ -23,6 +23,7 @@ from PySide6.QtGui import QImage
 
 from .. import icons
 from . import gl as G
+from .name_label import make_label
 from .object import GLASS_MAX, ObjectRenderer
 from .timeline import LAYER_PX, GemFrame, Star
 
@@ -186,56 +187,6 @@ class GlintTracker:
         return self.x, self.y, self.size, self.inten
 
 
-# ------------------------------------------------------------------ name plate
-LABEL_FONT_PX = 12        # proto px
-LABEL_MAX_W = 160         # proto px of text before eliding
-LABEL_PAD = (9, 4)        # proto px
-LABEL_GAP = 30            # proto px from the ring centre down to the plate top
-
-
-def make_label_image(text: str, f: float) -> QImage:
-    """A small glassy plate with the item's name (premultiplied ARGB32)."""
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
-
-    font = QFont()
-    font.setFamilies(["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"])
-    font.setPixelSize(max(9, round(LABEL_FONT_PX * f)))
-    font.setWeight(QFont.Weight.Medium)
-    fm = QFontMetricsF(font)
-    shown = fm.elidedText(text, Qt.TextElideMode.ElideMiddle, LABEL_MAX_W * f)
-    px, py = LABEL_PAD[0] * f, LABEL_PAD[1] * f
-    w = math.ceil(fm.horizontalAdvance(shown) + 2 * px) + 2
-    h = math.ceil(fm.height() + 2 * py) + 2
-    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-    r = QRectF(1, 1, w - 2, h - 2)
-    p.setPen(QPen(QColor(120, 215, 255, 150), max(1.0, f * 0.8)))
-    p.setBrush(QColor(8, 14, 34, 190))
-    p.drawRoundedRect(r, h / 2 - 1, h / 2 - 1)
-    p.setFont(font)
-    p.setPen(QColor(238, 244, 255, 245))
-    p.drawText(r, Qt.AlignmentFlag.AlignCenter, shown)
-    p.end()
-    return img
-
-
-def label_position(geo: SceneGeometry, w: int, h: int) -> tuple[int, int]:
-    """Top-left of the plate: under the base ring, or above the object when
-    the ring sits at the bottom of the window (bottom-row icons)."""
-    f = geo.f
-    x = round(geo.obj[0] - w / 2)
-    y = round(geo.ring_y + LABEL_GAP * f)
-    if y + h > geo.height - 2:
-        y = round(geo.obj[1] - 82 * f - h)
-    x = min(max(x, 0), max(0, geo.width - w))
-    y = min(max(y, 0), max(0, geo.height - h))
-    return x, y
-
-
 class GemScene:
     def __init__(self, glw: G.OffscreenGL) -> None:
         self.glw = glw
@@ -255,25 +206,20 @@ class GemScene:
         self.glint: Star | None = None
         self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
         self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
-        self._label = None                           # (texture, w, h) of the name plate
+        # load the fonts now (CJK fallback takes ~0.1 s), not on the first hover
+        warm = np.zeros((64, 64, 4), np.uint8)
+        warm[4:60, 4:60] = 255
+        make_label("文档 Aa.txt", warm)
 
     def set_icon(self, asset: icons.IconAsset) -> None:
-        self.object.set_icon(asset)
+        """The object for `asset`; items with generic icons get their name
+        printed on the front (name_label)."""
+        label = None
+        if asset.wants_label and asset.name:
+            label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
+        self.object.set_icon(asset, label=label)
         self._prev_layer = None
         self.tracker.reset()
-
-    def set_label(self, text: str | None, f: float = 1.0) -> None:
-        """Name plate under the stand (None: no plate)."""
-        self.glw.make_current()
-        if self._label is not None:
-            self._label[0].destroy()
-            self._label = None
-        if not text:
-            return
-        img = make_label_image(text, f)
-        rgba = G.qimage_to_rgba(img).astype(np.float32) / 255.0
-        tex = G.float_texture(np.flipud(rgba))      # row 0 = bottom, like the FBOs
-        self._label = (tex, img.width(), img.height())
 
     def _glow_blend(self) -> None:
         """Glow layers: colour adds (prototype), alpha composites "over"."""
@@ -416,23 +362,6 @@ class GemScene:
         if fx > 0:
             self._bloom(W, H, f, fx, mask)
 
-        # -- name plate (after the bloom: text stays crisp)
-        if self._label is not None and frame.k > 0:
-            tex, lw, lh = self._label
-            lx, ly = label_position(geo, lw, lh)
-            ly += round(8 * f * (1 - frame.k))       # rises into place with the pop
-            self.S.bind()
-            self._over_blend()
-            g.glViewport(lx, H - (ly + lh), lw, lh)
-            b = self.blit
-            b.bind()
-            self._bind_tex(0, tex.textureId())
-            b.setUniformValue1i("u_src", 0)
-            b.setUniformValue1f("u_opacity", float(frame.k))
-            self.tri.draw()
-            b.release()
-            self.S.release()
-
         # -- make it valid premultiplied alpha
         g.glDisable(GL_BLEND)
         self.F.bind()
@@ -522,9 +451,6 @@ class GemScene:
         if not self.glw.ctx.makeCurrent(self.glw.surface):
             return
         self.object.close()
-        if self._label is not None:
-            self._label[0].destroy()
-            self._label = None
         self.S = self.F = self.H1a = self.H1b = self.Qa = self.Qb = None
         self.fx_back = self.fx_front = self.blit = self.bloom = self.finish = None
         self.tri.vao.destroy()

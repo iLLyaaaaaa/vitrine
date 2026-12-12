@@ -38,7 +38,7 @@ SIIGBF_BIGGERSIZEOK = 0x01
 SIIGBF_ICONONLY = 0x04
 SIIGBF_THUMBNAILONLY = 0x08
 
-# what kind of desktop item: decides thumbnail vs icon (and, with has_generic_icon, the name plate)
+# what kind of desktop item: decides thumbnail vs icon (and, with has_generic_icon, whether the name is printed on it)
 APP_EXTENSIONS = {".lnk", ".url", ".exe", ".appref-ms", ".msc", ".bat", ".cmd", ".com", ".scr", ".pif"}
 THUMB_CATEGORIES = ("folder", "document")
 SAME_AS_ICON = 4.0     # mean |difference| (0-255) below which a folder "thumbnail" is just its icon
@@ -517,7 +517,7 @@ class IconAsset:
     @property
     def wants_label(self) -> bool:
         """Folders, documents and shortcuts to them: system icons or thumbnails, which
-        say little about which item it is, so the name plate does. With or without
+        say little about which item it is, so the name printed on the face does. With or without
         a thumbnail (a photo or a page preview is not its name either)."""
         return self.generic
 

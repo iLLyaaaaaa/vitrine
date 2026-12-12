@@ -14,7 +14,7 @@ from vitrine.desktop import Rect
 from vitrine.overlay import stage_geometry
 from vitrine.renderer import timeline as T
 from vitrine.renderer.gem_scene import (GLINT_GAIN, GlintTracker, SceneGeometry, backdrop_for_luminance, gem_center,
-                                        label_position, layer_luminance, peak)
+                                        layer_luminance, peak)
 from vitrine.renderer.timeline import GemTimeline
 from vitrine.stage import scene_geometry
 
@@ -183,15 +183,6 @@ def test_glint_strength_ramps_and_obeys_fx():
     assert out[-1] is None and out[31] is not None
 
 
-def test_name_plate_sits_under_the_ring_or_above_when_no_room():
-    geo = SceneGeometry(400, 370, 1.0, (200, 230), (200, 190), 270, (0, 0, 400, 370))
-    x, y = label_position(geo, 80, 22)
-    assert x == 160 and y > 270
-    low = SceneGeometry(400, 300, 1.0, (200, 230), (200, 190), 270, (0, 0, 400, 300))
-    x, y = label_position(low, 80, 22)
-    assert y + 22 < 190 - 60                                      # above the object
-
-
 # ------------------------------------------------------------------ GL scene
 @pytest.fixture(scope="module")
 def scene():
@@ -260,21 +251,26 @@ def test_bright_wallpaper_is_not_greyed(scene):
     assert ring_free.min(axis=2).mean() > 0.93
 
 
-def test_name_plate_is_drawn_and_removed(scene):
-    from vitrine.renderer.gem_scene import make_label_image
+def test_name_goes_on_the_face_not_under_the_stand(scene):
+    """Generic icons get their name printed on the object; nothing under the ring."""
+    import dataclasses
+    path = SAMPLE if SAMPLE.exists() else FIX / "rounded_square.png"
+    a = I.process_icon(I.icon_from_rgba(np.asarray(Image.open(path).convert("RGBA"))), "新建 文本文档.txt")
+    scene.set_icon(a)                                                # an app: no name
     plain = render(scene, 2.2)
-    scene.set_label("新建 文本文档.txt", 1.0)
+    named = dataclasses.replace(a, category="document", generic=True)
+    scene.set_icon(named)
     try:
+        assert scene.object.label_mode == 2                          # a box: front and back
         img = render(scene, 2.2)
     finally:
-        scene.set_label(None)
-    lab = make_label_image("新建 文本文档.txt", 1.0)
-    x, y = label_position(GEO, lab.width(), lab.height())
-    box = (slice(y + 3, y + lab.height() - 3), slice(x + 6, x + lab.width() - 6))
-    assert np.abs(img[box].astype(int) - plain[box].astype(int)).mean() > 20
-    assert (img[box][..., 3] > 150).mean() > 0.9                 # an opaque-ish plate
+        scene.set_icon(a)
+    d = np.abs(img.astype(int) - plain.astype(int)).max(axis=2)
+    ys, xs = np.nonzero(d > 40)
+    assert len(ys) > 200
+    assert ys.max() < GEO.ring_y - 20                                # all of it on the object, above the ring
     assert (img[..., :3].max(axis=2).astype(int) <= img[..., 3].astype(int) + 1).all()
-    assert np.array_equal(render(scene, 2.2), plain)             # gone again
+    assert np.array_equal(render(scene, 2.2), plain)                 # an app icon: no name
 
 
 def test_frame_cost(scene):
