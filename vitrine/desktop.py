@@ -338,39 +338,102 @@ def _uia_client():
     return _uia, _walker
 
 
+def reset_uia() -> None:
+    """Drop the UIA client; the next call builds a fresh one."""
+    global _uia, _walker
+    _uia = _walker = None
+
+
 def warm_up_uia() -> None:
     """First UIA call can take 100 ms+; do it once at startup."""
     uia, _ = _uia_client()
     uia.GetRootElement()
 
 
-def item_at(x: int, y: int, listview_hwnd: int | None = None) -> DesktopItem | None:
-    """Ask UIA for the desktop icon under (x, y).
+# Notes on comtypes:
+# - A NULL COM pointer comes back as a falsy POINTER object, NOT None.
+#   Reading any property of it raises ValueError("NULL COM pointer access").
+#   Always test with `if not el`.
+# - In the control view the desktop list's parents are
+#   List (SysListView32) -> Pane (Progman) -> root (#32769) -> NULL.
+#   When the hit test only resolves to Progman or the root (seen after a
+#   folder window was opened), walking up reaches NULL quickly.
 
-    Returns the ListItem (walking up from child Text/Image elements) whose
-    parent is the desktop list, or an Edit element when a rename is in
-    progress. Returns None for anything else.
+_WALK_LEVELS = 3   # hit element -> ... -> ListItem (Text/Image children are 1-2 levels down)
+
+
+def walk_to_item(el, get_parent, is_desktop_list) -> tuple[DesktopItem | None, list[str]]:
+    """From a hit element, walk up to the desktop ListItem (or a rename Edit).
+
+    Pure apart from the element objects, so it can be tested with fakes.
+    Returns (item or None, trail of what was seen for the log).
     """
+    trail: list[str] = []
+    for _ in range(_WALK_LEVELS):
+        if not el:
+            trail.append("NULL")
+            return None, trail
+        ct = el.CurrentControlType
+        trail.append(f"{ct}:{el.CurrentClassName or '-'}")
+        if ct == UIA_EDIT:
+            return DesktopItem(el.CurrentName, _rect(el), ct), trail
+        if ct == UIA_LISTITEM:
+            parent = get_parent(el)
+            if parent and is_desktop_list(parent):
+                return DesktopItem(el.CurrentName, _rect(el), ct), trail
+            trail.append("parent-not-desktop")
+            return None, trail
+        if ct == UIA_LIST:
+            trail.append("hit-the-list")
+            return None, trail
+        el = get_parent(el)
+    return None, trail
+
+
+def _hit_test(x: int, y: int, listview_hwnd: int | None) -> tuple[DesktopItem | None, list[str]]:
     uia, walker = _uia_client()
     from comtypes.gen import UIAutomationClient as UIA  # type: ignore
 
-    try:
-        el = uia.ElementFromPoint(UIA.tagPOINT(x, y))
-    except Exception:
-        return None
-    for _ in range(3):  # ListItem may be up to two levels above the hit element
-        if el is None:
-            return None
-        ct = el.CurrentControlType
-        if ct == UIA_EDIT:
-            return DesktopItem(el.CurrentName, _rect(el), ct)
-        if ct == UIA_LISTITEM:
-            parent = walker.GetParentElement(el)
-            if parent is not None and _is_desktop_list(parent, listview_hwnd):
-                return DesktopItem(el.CurrentName, _rect(el), ct)
-            return None
-        el = walker.GetParentElement(el)
+    el = uia.ElementFromPoint(UIA.tagPOINT(x, y))
+    return walk_to_item(el, walker.GetParentElement, lambda p: _is_desktop_list(p, listview_hwnd))
+
+
+def _scan_list(x: int, y: int, listview_hwnd: int) -> DesktopItem | None:
+    """Fallback: the desktop list's ListItem children whose rect holds (x, y)."""
+    for it in list_items(listview_hwnd):
+        if it.rect.contains(x, y):
+            return it
     return None
+
+
+def item_at_ex(x: int, y: int, listview_hwnd: int | None = None) -> tuple[DesktopItem | None, str]:
+    """The desktop icon under (x, y), plus a short trail for the log.
+
+    1. UIA hit test, walking up to the ListItem.
+    2. If that finds no item but we are over the desktop list, scan the
+       list's items by rect (does not depend on the hit test).
+    3. On a COM error, rebuild the UIA client and try once more.
+    """
+    last_error = ""
+    for attempt in range(2):
+        try:
+            item, trail = _hit_test(x, y, listview_hwnd)
+            if item is not None:
+                return item, " > ".join(trail)
+            if listview_hwnd:
+                item = _scan_list(x, y, listview_hwnd)
+                if item is not None:
+                    return item, " > ".join(trail) + " | found by list scan"
+            return None, " > ".join(trail)
+        except Exception as ex:   # COMError, ValueError (NULL), OSError ...
+            last_error = f"{type(ex).__name__}: {ex}"
+            reset_uia()
+    return None, f"uia failed twice, last: {last_error}"
+
+
+def item_at(x: int, y: int, listview_hwnd: int | None = None) -> DesktopItem | None:
+    """The desktop ListItem under (x, y), an Edit when renaming, else None."""
+    return item_at_ex(x, y, listview_hwnd)[0]
 
 
 def list_items(listview_hwnd: int) -> list[DesktopItem]:
@@ -379,12 +442,18 @@ def list_items(listview_hwnd: int) -> list[DesktopItem]:
     from comtypes.gen import UIAutomationClient as UIA  # type: ignore
 
     lst = uia.ElementFromHandle(listview_hwnd)
+    if not lst:
+        return []
     cond = uia.CreatePropertyCondition(UIA.UIA_ControlTypePropertyId, UIA_LISTITEM)
     found = lst.FindAll(UIA.TreeScope_Children, cond)
-    return [
-        DesktopItem(found.GetElement(i).CurrentName, _rect(found.GetElement(i)), UIA_LISTITEM)
-        for i in range(found.Length)
-    ]
+    if not found:
+        return []
+    out = []
+    for i in range(found.Length):
+        el = found.GetElement(i)
+        if el:
+            out.append(DesktopItem(el.CurrentName, _rect(el), UIA_LISTITEM))
+    return out
 
 
 def _is_desktop_list(el, listview_hwnd: int | None) -> bool:

@@ -17,6 +17,7 @@ Rules:
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -24,6 +25,7 @@ from typing import Protocol
 from vitrine.desktop import UIA_EDIT, DesktopItem
 
 POLL_MS = 50
+log = logging.getLogger("vitrine.hover")
 MOVE_TOLERANCE = 4
 LEAVE_PAD_X = 4
 
@@ -34,13 +36,14 @@ class Env(Protocol):
     def listview_under(self, x: int, y: int) -> bool: ...
     def renaming(self) -> bool: ...
     def fullscreen(self) -> bool | tuple[bool, str]: ...
-    def item_at(self, x: int, y: int) -> DesktopItem | None: ...
+    def item_at(self, x: int, y: int) -> DesktopItem | None | tuple[DesktopItem | None, str]: ...
 
 
 @dataclass(frozen=True)
 class Show:
     item: DesktopItem
     cursor: tuple[int, int]
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,12 +121,13 @@ class HoverLogic:
         if full:
             return [Skip("fullscreen", detail)]
         item = env.item_at(x, y)
+        item, detail = item if isinstance(item, tuple) else (item, "")
         if item is None:
-            return [Skip("no-item")]
+            return [Skip("no-item", detail)]
         if item.control_type == UIA_EDIT:
             return [Skip("edit")]
         self.current = item
-        return [Show(item, (x, y))]
+        return [Show(item, (x, y), detail)]
 
 
 class DesktopEnv:
@@ -151,8 +155,8 @@ class DesktopEnv:
     def fullscreen(self) -> tuple[bool, str]:
         return self._d.fullscreen_check()
 
-    def item_at(self, x: int, y: int) -> DesktopItem | None:
-        return self._d.item_at(x, y, self.lv.hwnd)
+    def item_at(self, x: int, y: int) -> tuple[DesktopItem | None, str]:
+        return self._d.item_at_ex(x, y, self.lv.hwnd)
 
 
 def _qt_controller_class():
@@ -171,6 +175,7 @@ def _qt_controller_class():
             self.timer = QTimer(self)
             self.timer.setInterval(POLL_MS)
             self.timer.timeout.connect(self._tick)
+            self._errors: dict[str, int] = {}
 
         def start(self) -> None:
             self.timer.start()
@@ -183,13 +188,32 @@ def _qt_controller_class():
             self._tick()
 
         def _tick(self) -> None:
-            for ev in self.logic.step(time.monotonic()):
+            try:
+                events = self.logic.step(time.monotonic())
+            except Exception as ex:   # never let one bad poll kill the loop
+                self._on_error(ex)
+                return
+            for ev in events:
                 if isinstance(ev, Show):
                     self.shown.emit(ev)
                 elif isinstance(ev, Hide):
                     self.hidden.emit(ev)
                 else:
                     self.skipped.emit(ev)
+
+        def _on_error(self, ex: Exception) -> None:
+            """Log the first traceback of each kind of error, then one line per repeat."""
+            key = f"{type(ex).__name__}: {ex}"
+            n = self._errors.get(key, 0) + 1
+            self._errors[key] = n
+            if n == 1:
+                log.exception("hover poll failed: %s", key)
+            else:
+                log.warning("hover poll failed again (x%d): %s", n, key)
+            cur = self.logic.current
+            if cur is not None:
+                self.logic.current = None
+                self.hidden.emit(Hide(cur, "error"))
 
     return HoverController
 

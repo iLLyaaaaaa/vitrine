@@ -11,6 +11,7 @@ Ctrl+C to quit. Single instance, tray and settings arrive in S7.
 from __future__ import annotations
 
 import argparse
+import logging
 import signal
 import sys
 import time
@@ -44,6 +45,17 @@ def main(argv: list[str] | None = None) -> int:
     def log(msg: str) -> None:
         print(f"[{time.monotonic() - t0:8.2f}] {msg}")
 
+    class _Fmt(logging.Formatter):
+        def format(self, record: logging.LogRecord) -> str:
+            text = f"[{time.monotonic() - t0:8.2f}] {record.levelname.lower():5s} {record.getMessage()}"
+            if record.exc_info:
+                text += "\n" + self.formatException(record.exc_info)
+            return text
+
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(_Fmt())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+
     box = DebugBox()
     hover = HoverController(dwell_ms=max(300, min(1500, args.dwell)))
 
@@ -54,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         delta = box.show_for(ev.item.name, geo)
         log(f"SHOW  {ev.item.name!r} icon {r} on {mon.device} {mon.scale_percent}% "
             f"-> stage {geo.window}{' shifted ' + geo.shifted if geo.shifted else ''} "
-            f"(placement delta {delta}px)")
+            f"(placement delta {delta}px){'  [' + ev.detail + ']' if 'scan' in ev.detail else ''}")
 
     def on_hide(ev: Hide) -> None:
         box.hide()
