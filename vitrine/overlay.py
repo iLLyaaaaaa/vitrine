@@ -126,28 +126,35 @@ def physical_rect_to_logical(left: int, top: int, right: int, bottom: int) -> QR
 #
 # All in physical px, in units of u = the icon image size. Ratios come from
 # proto_v2.py, where u = 48: object centre 40 px above the icon centre,
-# base ring 80 px below the object centre, object ~2.6 u, and the plan's
-# 450 x 520 stage window.
+# base ring 80 px below the object centre, object ~2.6 u.
+#
+# The stage is the area the effects really use (rays and the spotlight fade
+# out toward its edges). Near a screen edge only the OBJECT is kept on screen:
+# the stage window is clipped to the work area instead of pushing the whole
+# stage (and the object with it) away from the icon.
 
 ICON_OF_RECT = 0.70        # icon image height / UIA item rect height (icon + label)
 ICON_TOP_PAD = 0.125       # icon image top, below the item rect top, in u
 OBJ_ABOVE_ICON = 40 / 48   # object centre above icon centre, in u
 RING_BELOW_OBJ = 80 / 48   # ring centre below object centre, in u
 OBJECT_SIZE = 2.6          # object size, in u
-STAGE_W = 450 / 48         # stage window size, in u
-STAGE_H = 520 / 48
-OBJ_FROM_TOP = 0.55        # object centre, as a fraction of stage height from the top
+STAGE_HALF_W = 200 / 48    # stage extent around the object centre, in u
+STAGE_UP = 190 / 48        # (sparkles reach ~105 above, rays/backdrop fade by ~190)
+STAGE_DOWN = 180 / 48      # (ring + ripples reach ~120 below)
+OBJ_KEEP = 96 / 48         # the object (any pose) fits within this radius, in u
 SIZE_SCALE = {"small": 0.8, "medium": 1.0, "large": 1.25}
 
 
 @dataclass(frozen=True)
 class StageGeometry:
-    window: Rect                 # stage window, physical px
-    obj_center: tuple[int, int]  # physical px
+    window: Rect                 # stage window = stage clipped to the work area, physical px
+    stage: Rect                  # full stage, physical px (may extend past the screen)
+    obj_center: tuple[int, int]  # where the object rests, physical px
     ring_y: int                  # physical px
     u: float                     # icon size, physical px (after size scale)
     icon: Rect                   # item rect it was computed for
-    shifted: str                 # "", "down", "side", "down+side"
+    icon_center: tuple[int, int] # where the pop starts, physical px
+    shifted: str                 # object nudged to stay on screen: "", "down", "up", "side", ...
 
     @property
     def object_rect(self) -> Rect:
@@ -155,39 +162,45 @@ class StageGeometry:
         cx, cy = self.obj_center
         return Rect(round(cx - h), round(cy - h), round(cx + h), round(cy + h))
 
+    @property
+    def f(self) -> float:
+        """Real px per prototype px."""
+        return self.u / 48.0
+
 
 def stage_geometry(item: Rect, work: Rect, size: str = "medium") -> StageGeometry:
-    """Where the stage window goes for an icon, kept inside the monitor work area."""
+    """Where the object and the stage window go for an icon."""
     u_icon = item.height * ICON_OF_RECT
     u = u_icon * SIZE_SCALE.get(size, 1.0)
     icx = (item.left + item.right) / 2
     icy = item.top + u_icon * (ICON_TOP_PAD + 0.5)
     ocx, ocy = icx, icy - OBJ_ABOVE_ICON * u
 
-    w, h = round(STAGE_W * u), round(STAGE_H * u)
-    left = round(ocx - w / 2)
-    top = round(ocy - OBJ_FROM_TOP * h)
+    # keep only the object on screen, as close to its spot as possible
+    keep = OBJ_KEEP * u
     shifted = []
-    if top < work.top:
-        top = work.top
+    if ocy - keep < work.top:
+        ocy = work.top + keep
         shifted.append("down")
-    if top + h > work.bottom:
-        top = max(work.top, work.bottom - h)
-    if left < work.left or left + w > work.right:
-        left = min(max(left, work.left), max(work.left, work.right - w))
+    elif ocy + keep > work.bottom:
+        ocy = work.bottom - keep
+        shifted.append("up")
+    if ocx - keep < work.left or ocx + keep > work.right:
+        ocx = min(max(ocx, work.left + keep), work.right - keep)
         shifted.append("side")
 
-    # When the window moved, the object moves with it: it keeps its place
-    # inside the stage, so the whole stage stays visible.
-    dx = left - round(ocx - w / 2)
-    dy = top - round(ocy - OBJ_FROM_TOP * h)
-    ocx, ocy = ocx + dx, ocy + dy
+    stage = Rect(round(ocx - STAGE_HALF_W * u), round(ocy - STAGE_UP * u),
+                 round(ocx + STAGE_HALF_W * u), round(ocy + STAGE_DOWN * u))
+    window = Rect(max(stage.left, work.left), max(stage.top, work.top),
+                  min(stage.right, work.right), min(stage.bottom, work.bottom))
     return StageGeometry(
-        window=Rect(left, top, left + w, top + h),
+        window=window,
+        stage=stage,
         obj_center=(round(ocx), round(ocy)),
         ring_y=round(ocy + RING_BELOW_OBJ * u),
         u=u,
         icon=item,
+        icon_center=(round(icx), round(icy)),
         shifted="+".join(shifted),
     )
 
@@ -236,7 +249,7 @@ class OverlayWindow(QWidget):
         self.last_delta = delta
         return delta
 
-    def set_image(self, image: QImage) -> None:
+    def set_image(self, image: QImage | None) -> None:
         self._image = image
         self.update()
 
@@ -245,7 +258,12 @@ class OverlayWindow(QWidget):
             return
         p = QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        p.drawImage(self.rect(), self._image)
+        if self._image.devicePixelRatio() != 1.0:
+            # rendered at physical size with the screen's DPR set: paint 1:1
+            p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+            p.drawImage(QPoint(0, 0), self._image)
+        else:
+            p.drawImage(self.rect(), self._image)
         p.end()
 
 

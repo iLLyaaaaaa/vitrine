@@ -25,6 +25,8 @@ uniform sampler2D u_sdf;    // signed distance, icon units (R16F)
 uniform vec3  u_edge;       // fallback edge colour, linear
 
 uniform float u_sweep;      // glint band position; < -9 = off
+uniform float u_sweep_gain; // effect strength for the glint band
+uniform float u_zoom;       // object scale in the layer (pop: icon size -> 1)
 
 out vec4 frag;
 
@@ -108,7 +110,8 @@ vec3 edge_colour(vec3 p, vec2 uvf) {
 
 void main() {
     vec2 uv = gl_FragCoord.xy / u_res * 2.0 - 1.0;            // +y up
-    vec3 dw = normalize(vec3(uv * u_vw / u_camd, -1.0));
+    // zooming the view instead of resizing the image keeps a small object sharp
+    vec3 dw = normalize(vec3(uv * (u_vw / u_zoom) / u_camd, -1.0));
 
     float cy = cos(u_yaw), sy = sin(u_yaw), ct = cos(u_tilt), st = sin(u_tilt);
     mat3 Ry = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);  // columns
@@ -123,8 +126,8 @@ void main() {
     float b = dot(o, d);
     float disc = b * b - (dot(o, o) - 1.45 * 1.45);
     if (disc <= 0.0) discard;
-    float sq = sqrt(disc);
-    float t = -b - sq, tmax = -b + sq;
+    float root = sqrt(disc);
+    float t = -b - root, tmax = -b + root;
     bool hit = false;
     for (int i = 0; i < 90; i++) {
         float dist = map(o + d * t);
@@ -171,9 +174,9 @@ void main() {
 
     if (u_sweep > -9.0) {                                      // diagonal glint across the faces
         float s = p.x * 0.7 + p.y * 0.7;
-        float band = exp(-pow((s - u_sweep) / 0.14, 2.0)) * 1.6 +
-                     exp(-pow((s - u_sweep - 0.3) / 0.04, 2.0)) * 1.2;
-        c += band * (wf + wb);
+        float band = exp(-sq((s - u_sweep) / 0.14)) * 1.6 +
+                     exp(-sq((s - u_sweep - 0.3) / 0.04)) * 1.2;
+        c += band * (wf + wb) * u_sweep_gain;
     }
     frag = vec4(lin2srgb(tonemap(c)), 1.0);                   // opaque hit: premultiplied == straight
 }

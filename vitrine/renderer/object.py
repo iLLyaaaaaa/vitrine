@@ -107,14 +107,23 @@ class ObjectRenderer:
     def render(self, size: int, yaw: float, tilt: float, sweep: float | None = None,
                measure: bool = True) -> QImage:
         """Render the object into a `size` px square; premultiplied QImage."""
+        if measure:
+            self.timer.begin()
+        self.render_layer(size, yaw, tilt, sweep)
+        if measure:
+            self.last_gpu_ms = self.timer.end()
+        return self._out.toImage(True)
+
+    def render_layer(self, size: int, yaw: float, tilt: float, sweep: float | None = None,
+                     zoom: float = 1.0, sweep_gain: float = 1.0) -> int:
+        """Render into the internal `size` px target and return its GL texture id
+        (premultiplied, GL orientation). `zoom` < 1 draws the object smaller."""
         if self.shape is None:
             raise RuntimeError("set_icon() first")
         glw, g, s = self.glw, self.gl, self.shape
         glw.make_current()
         self._ensure_targets(size)
         big = size * SUPERSAMPLE
-        if measure:
-            self.timer.begin()
 
         # pass 1: ray march at 2x
         self._big.bind()
@@ -127,7 +136,8 @@ class ObjectRenderer:
         for name, val in (("u_vw", VW), ("u_camd", CAMD), ("u_yaw", yaw), ("u_tilt", tilt),
                           ("u_box_r", s.box_r), ("u_k", s.k), ("u_ht", s.half_thickness),
                           ("u_eb", s.bevel), ("u_step", s.step),
-                          ("u_sweep", -10.0 if sweep is None else sweep)):
+                          ("u_sweep", -10.0 if sweep is None else sweep),
+                          ("u_sweep_gain", sweep_gain), ("u_zoom", max(zoom, 1e-3))):
             p.setUniformValue1f(name, float(val))
         p.setUniformValue1i("u_kind", s.kind)
         p.setUniformValue("u_box", *[float(x) for x in s.box])
@@ -152,9 +162,10 @@ class ObjectRenderer:
         self.tri.draw()
         d.release()
         self._out.release()
+        return self._out.texture()
 
-        if measure:
-            self.last_gpu_ms = self.timer.end()
+    def layer_image(self) -> QImage:
+        """Read back the last rendered layer (premultiplied, top row first)."""
         return self._out.toImage(True)
 
     def close(self) -> None:

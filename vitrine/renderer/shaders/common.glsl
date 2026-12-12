@@ -1,4 +1,7 @@
 // Shared helpers, ported from docs/prototype/proto_v2.py.
+// Never pow() a value that can be negative: GLSL leaves that undefined (NaN on
+// most drivers). Use sq() for squares.
+float sq(float x) { return x * x; }
 
 // The prototype's smooth(a, b, x): works for a > b too (GLSL smoothstep does not).
 float smooth01(float a, float b, float x) {
@@ -28,11 +31,11 @@ vec3 env(vec3 d) {
     c += vec3(2.6, 2.6, 2.7) * smooth01(0.72, 0.9, y);
     float az = atan(x, z);
     float band = smooth01(-0.35, 0.0, y) * smooth01(0.85, 0.5, y);
-    c += vec3(3.2, 3.4, 3.8) * exp(-pow(wrap_pi(az + 1.05) / 0.09, 2.0)) * band;
-    c += vec3(3.8, 3.0, 2.2) * exp(-pow(wrap_pi(az - 1.15) / 0.07, 2.0)) * band;
-    c += vec3(0.6, 2.2, 3.2) * exp(-pow(wrap_pi(az - 2.6) / 0.10, 2.0)) * band;
-    c += vec3(2.4, 1.2, 3.2) * exp(-pow(wrap_pi(az + 2.4) / 0.06, 2.0)) * band;
-    c += vec3(1.4, 1.4, 1.5) * exp(-pow(wrap_pi(az - 0.35) / 0.035, 2.0)) * band;
+    c += vec3(3.2, 3.4, 3.8) * exp(-sq(wrap_pi(az + 1.05) / 0.09)) * band;
+    c += vec3(3.8, 3.0, 2.2) * exp(-sq(wrap_pi(az - 1.15) / 0.07)) * band;
+    c += vec3(0.6, 2.2, 3.2) * exp(-sq(wrap_pi(az - 2.6) / 0.10)) * band;
+    c += vec3(2.4, 1.2, 3.2) * exp(-sq(wrap_pi(az + 2.4) / 0.06)) * band;
+    c += vec3(1.4, 1.4, 1.5) * exp(-sq(wrap_pi(az - 0.35) / 0.035)) * band;
     c += vec3(0.08, 0.45, 0.65) * smooth01(-0.15, -0.6, y);
     return c;
 }
