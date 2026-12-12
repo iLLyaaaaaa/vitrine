@@ -1,18 +1,33 @@
-"""Desktop item enumeration and 256 px icon fetch.
+"""Desktop icons: name -> shell item -> 256 px icon -> crop, shape, distance field.
 
-S0 scope: enumerate the desktop namespace and fetch each item's icon via
-IShellItemImageFactory as straight-alpha RGBA. Cropping, shape detection,
-distance fields and the LRU cache come in S2.
+Pipeline (plan 3.2):
+  1. resolve the desktop label to a shell item (display name, SHGDN_NORMAL)
+  2. IShellItemImageFactory::GetImage(256) -> straight-alpha RGBA
+  3. crop to the alpha bounding box and scale back to 256 with a 6% margin
+  4. shape: close to a rounded rectangle -> analytic box, else a signed
+     distance field from the alpha = 0.5 outline
+  5. LRU cache of 64 entries keyed by name + file modification time
+
+Coordinates of the box and the distance field share one space: the 256 px
+image spans [-1, 1] on both axes, +y pointing down (image rows).
 """
 from __future__ import annotations
 
 import ctypes
+import logging
+import os
+import time
+from collections import OrderedDict
 from ctypes import POINTER, byref, c_int, c_void_p, sizeof, wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable
 
 import comtypes
+import cv2
 import numpy as np
 from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
+
+log = logging.getLogger("vitrine.icons")
 
 _shell32 = ctypes.WinDLL("shell32")
 _gdi32 = ctypes.WinDLL("gdi32")
@@ -167,3 +182,369 @@ def bgra_to_icon(bgra: np.ndarray, has_alpha: bool = True) -> IconImage:
 
 def init_com() -> None:
     comtypes.CoInitialize()
+
+
+def icon_from_rgba(rgba: np.ndarray) -> IconImage:
+    """Straight-alpha RGBA (e.g. a PNG) -> IconImage."""
+    rgba = np.ascontiguousarray(rgba[..., :4], dtype=np.uint8)
+    bgra = rgba[..., [2, 1, 0, 3]]
+    img = bgra_to_icon(bgra, has_alpha=True)
+    img.was_premultiplied = False      # PNGs are straight; don't guess
+    img.rgba = rgba.copy()
+    return img
+
+
+# ===================================================================== crop
+ICON_SIZE = 256
+CROP_ALPHA = 16        # alpha counted as content when cropping (0-255)
+FIT_MARGIN = 0.06      # margin on each side after fitting
+SMALL_SOURCE = 96      # content smaller than this gets a log line (it will look soft)
+SPECK_AREA = 4         # components this small are noise, not content
+
+
+def content_bbox(alpha: np.ndarray, threshold: int = CROP_ALPHA) -> tuple[int, int, int, int] | None:
+    """Bounding box (x0, y0, x1, y1) of the real content.
+
+    Ignores specks and faint frames: some icons (Sandboxie) put a small image
+    inside a barely visible hairline frame that spans the whole canvas. A
+    component counts as such a frame when it covers most of the canvas, is
+    mostly hollow, and is either thin or faint.
+    """
+    h, w = alpha.shape
+    mask = (alpha >= threshold).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    keep: list[int] = []
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if area < SPECK_AREA:
+            continue
+        if bw >= 0.75 * w and bh >= 0.75 * h and area < 0.3 * bw * bh:
+            comp = labels == i
+            faint = int(alpha[comp].max()) < 128
+            thick = cv2.distanceTransform(comp.astype(np.uint8), cv2.DIST_L2, 3).max()
+            if faint or thick <= 4:
+                continue
+        keep.append(i)
+    if not keep:
+        return None
+    x0 = min(stats[i][0] for i in keep)
+    y0 = min(stats[i][1] for i in keep)
+    x1 = max(stats[i][0] + stats[i][2] for i in keep)
+    y1 = max(stats[i][1] + stats[i][3] for i in keep)
+    return int(x0), int(y0), int(x1), int(y1)
+
+
+@dataclass
+class Fitted:
+    rgba: np.ndarray                     # (ICON_SIZE, ICON_SIZE, 4) uint8, straight alpha
+    source_size: int                     # longest side of the content before scaling
+    scale: float
+    placed: tuple[int, int, int, int]    # where the content landed (x0, y0, x1, y1)
+
+
+def crop_and_fit(rgba: np.ndarray, size: int = ICON_SIZE, margin: float = FIT_MARGIN) -> Fitted:
+    """Crop to the content and scale it (keeping aspect) into `size` with `margin`.
+
+    Resampling runs on premultiplied colour so transparent pixels don't bleed
+    dark fringes; upscaling uses bicubic, downscaling area averaging.
+    """
+    bbox = content_bbox(rgba[..., 3])
+    if bbox is None:
+        return Fitted(np.zeros((size, size, 4), np.uint8), 0, 1.0, (0, 0, 0, 0))
+    x0, y0, x1, y1 = bbox
+    src = rgba[y0:y1, x0:x1].astype(np.float32) / 255.0
+    cw, ch = x1 - x0, y1 - y0
+    longest = max(cw, ch)
+    box = size * (1.0 - 2.0 * margin)
+    s = box / longest
+    nw, nh = max(1, round(cw * s)), max(1, round(ch * s))
+
+    prem = src.copy()
+    prem[..., :3] *= prem[..., 3:4]
+    interp = cv2.INTER_AREA if s < 1.0 else cv2.INTER_CUBIC
+    res = np.clip(cv2.resize(prem, (nw, nh), interpolation=interp), 0.0, 1.0)
+    a = res[..., 3:4]
+    rgb = np.where(a > 1e-4, res[..., :3] / np.maximum(a, 1e-4), 0.0)
+    out_px = np.concatenate([np.clip(rgb, 0, 1), a], axis=2)
+
+    out = np.zeros((size, size, 4), np.uint8)
+    ox, oy = (size - nw) // 2, (size - nh) // 2
+    out[oy:oy + nh, ox:ox + nw] = (out_px * 255.0 + 0.5).astype(np.uint8)
+    out[out[..., 3] == 0, :3] = 0
+    return Fitted(out, longest, s, (ox, oy, ox + nw, oy + nh))
+
+
+# ==================================================================== shape
+SHAPE_ALPHA = 128      # outline threshold (alpha 0.5)
+BOX_IOU = 0.93         # plan 3.2: IoU above this -> analytic rounded box
+BOX_MAX_DEV = 0.035    # ...and no part of the outline strays further than this
+                       # (fraction of the box's longest side) - catches folder tabs
+HOLE_AREA = 0.004      # a transparent hole larger than this (fraction of the shape) -> not a box
+SDF_BLUR_PX = 1.0      # plan 3.2: 1 px Gaussian before storing
+
+
+@dataclass(frozen=True)
+class RoundedBox:
+    cx: float           # centre, [-1, 1] space
+    cy: float
+    hx: float           # half extents
+    hy: float
+    r: float            # corner radius (<= min(hx, hy))
+
+    def sdf(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        qx = np.abs(x - self.cx) - (self.hx - self.r)
+        qy = np.abs(y - self.cy) - (self.hy - self.r)
+        outside = np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0))
+        return outside + np.minimum(np.maximum(qx, qy), 0.0) - self.r
+
+    @property
+    def corner_ratio(self) -> float:
+        """r / min half extent: 0 = sharp square, 1 = full round (circle / stadium)."""
+        return self.r / min(self.hx, self.hy)
+
+
+def pixel_grid(size: int = ICON_SIZE) -> tuple[np.ndarray, np.ndarray]:
+    """[-1, 1] coordinates of pixel centres."""
+    c = (np.arange(size, dtype=np.float32) + 0.5) / size * 2.0 - 1.0
+    return np.meshgrid(c, c)
+
+
+@dataclass
+class ShapeFit:
+    box: RoundedBox
+    iou: float
+    deviation: float      # worst outline mismatch, fraction of the box's longest side
+    hole_area: float      # transparent holes inside the shape, fraction of its area
+    is_box: bool
+
+
+def fit_rounded_box(mask: np.ndarray) -> ShapeFit | None:
+    """Best rounded rectangle for a binary mask (box from its bounding box,
+    corner radius by searching the IoU)."""
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    size = mask.shape[0]
+    px = 2.0 / size
+    x0, x1 = xs.min() * px - 1.0, (xs.max() + 1) * px - 1.0
+    y0, y1 = ys.min() * px - 1.0, (ys.max() + 1) * px - 1.0
+    cx, cy, hx, hy = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+
+    def scorer(res: int):
+        m = mask if res == size else (
+            cv2.resize(mask.astype(np.float32), (res, res), interpolation=cv2.INTER_AREA) >= 0.5)
+        gx, gy = pixel_grid(res)
+        area = m.sum()
+
+        def iou_for(ratio: float) -> tuple[float, RoundedBox, np.ndarray]:
+            b = RoundedBox(cx, cy, hx, hy, ratio * min(hx, hy))
+            d = b.sdf(gx, gy)
+            inside = d <= 0
+            inter = np.logical_and(inside, m).sum()
+            return inter / (area + inside.sum() - inter), b, d
+        return iou_for
+
+    # coarse search at 64 px, refine at 128, final numbers at full size
+    coarse = scorer(64)
+    _, r0 = max((coarse(r)[0], r) for r in np.linspace(0.0, 1.0, 21))
+    fine = scorer(128)
+    _, ratio = max((fine(r)[0], r) for r in np.linspace(max(0.0, r0 - 0.05), min(1.0, r0 + 0.05), 11))
+    iou, box, d = scorer(size)(ratio)
+
+    wrong = np.logical_xor(d <= 0, mask)
+    # how far the mismatching pixels are from the box outline; 1 px is antialias noise
+    dev_px = (np.abs(d[wrong]).max() / px) if wrong.any() else 0.0
+    deviation = max(0.0, dev_px - 1.0) / (size * max(hx, hy))
+
+    holes = _hole_area(mask) / mask.sum()
+    is_box = iou > BOX_IOU and deviation <= BOX_MAX_DEV and holes <= HOLE_AREA
+    return ShapeFit(box, float(iou), float(deviation), float(holes), bool(is_box))
+
+
+def _hole_area(mask: np.ndarray) -> int:
+    """Background pixels not connected to the canvas border."""
+    bg = (~mask).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(bg, connectivity=4)
+    h, w = mask.shape
+    total = 0
+    for i in range(1, n):
+        x, y, bw, bh, a = stats[i]
+        if x > 0 and y > 0 and x + bw < w and y + bh < h:
+            total += int(a)
+    return total
+
+
+def signed_distance(mask: np.ndarray, blur_px: float = SDF_BLUR_PX) -> np.ndarray:
+    """Signed distance in [-1, 1] units (negative inside), float32.
+
+    The outline sits halfway between an inside and an outside pixel, hence the
+    0.5 px offsets.
+    """
+    m = mask.astype(np.uint8)
+    din = cv2.distanceTransform(m, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    dout = cv2.distanceTransform(1 - m, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    d = np.where(m > 0, -(din - 0.5), dout - 0.5).astype(np.float32)
+    if blur_px > 0:
+        d = cv2.GaussianBlur(d, (0, 0), blur_px, borderType=cv2.BORDER_REPLICATE)
+    return d * (2.0 / mask.shape[0])
+
+
+def edge_colour(rgba: np.ndarray, mask: np.ndarray, width_px: int = 6) -> tuple[float, float, float]:
+    """Mean straight RGB (0-1) of the band just inside the outline (gem side metal)."""
+    din = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 3)
+    band = (din > 0) & (din <= width_px)
+    if not band.any():
+        return (0.75, 0.75, 0.78)
+    w = rgba[..., 3][band].astype(np.float32)
+    rgb = rgba[..., :3][band].astype(np.float32)
+    m = (rgb * w[:, None]).sum(0) / max(w.sum(), 1.0) / 255.0
+    return (float(m[0]), float(m[1]), float(m[2]))
+
+
+# ==================================================================== asset
+@dataclass
+class IconAsset:
+    name: str
+    rgba: np.ndarray                  # (256, 256, 4) uint8 straight alpha, cropped + fitted
+    kind: str                         # "box" (analytic) | "sdf" (texture) | "empty"
+    box: RoundedBox | None            # best rounded box (always set unless empty)
+    fit: ShapeFit | None
+    sdf: np.ndarray | None            # (256, 256) float16 for kind == "sdf"
+    inscribed: float                  # deepest inside distance, [-1, 1] units (bevel scale)
+    edge_rgb: tuple[float, float, float]
+    source_size: int                  # content size before fitting, px
+    process_ms: float = 0.0
+    fetch_ms: float = 0.0
+
+    @property
+    def small_source(self) -> bool:
+        return 0 < self.source_size < SMALL_SOURCE
+
+    def field(self) -> np.ndarray:
+        """Signed distance over the 256 grid as float32, whichever kind (for previews)."""
+        if self.sdf is not None:
+            return self.sdf.astype(np.float32)
+        if self.box is not None:
+            return self.box.sdf(*pixel_grid(self.rgba.shape[0])).astype(np.float32)
+        return np.ones(self.rgba.shape[:2], np.float32)
+
+
+def process_icon(img: IconImage, name: str = "") -> IconAsset:
+    """Crop, fit and analyse one icon (pure; no Windows calls)."""
+    t0 = time.perf_counter()
+    fitted = crop_and_fit(img.rgba)
+    mask = fitted.rgba[..., 3] >= SHAPE_ALPHA
+    if not mask.any():
+        return IconAsset(name, fitted.rgba, "empty", None, None, None, 0.0, (0.75, 0.75, 0.78),
+                         fitted.source_size, (time.perf_counter() - t0) * 1000)
+    if 0 < fitted.source_size < SMALL_SOURCE:
+        log.info("small source icon %r: content %d px upscaled x%.1f (will look soft)",
+                 name, fitted.source_size, fitted.scale)
+    fit = fit_rounded_box(mask)
+    sdf = None
+    if fit.is_box:
+        inscribed = min(fit.box.hx, fit.box.hy)
+    else:
+        f = signed_distance(mask)
+        inscribed = float(-f.min())
+        sdf = f.astype(np.float16)
+    return IconAsset(
+        name=name, rgba=fitted.rgba, kind="box" if fit.is_box else "sdf", box=fit.box, fit=fit,
+        sdf=sdf, inscribed=inscribed, edge_rgb=edge_colour(fitted.rgba, mask),
+        source_size=fitted.source_size, process_ms=(time.perf_counter() - t0) * 1000,
+    )
+
+
+# ==================================================================== cache
+CACHE_SIZE = 64
+
+
+class LRUCache:
+    def __init__(self, maxsize: int = CACHE_SIZE):
+        self.maxsize = maxsize
+        self._d: OrderedDict = OrderedDict()
+        self.hits = self.misses = 0
+
+    def get(self, key):
+        try:
+            v = self._d[key]
+        except KeyError:
+            self.misses += 1
+            return None
+        self._d.move_to_end(key)
+        self.hits += 1
+        return v
+
+    def put(self, key, value) -> None:
+        self._d[key] = value
+        self._d.move_to_end(key)
+        while len(self._d) > self.maxsize:
+            self._d.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._d)
+
+    def __contains__(self, key) -> bool:
+        return key in self._d
+
+
+def file_mtime(parsing_name: str) -> int:
+    """Modification time (ns) of a file-system item, 0 for virtual ones (::{CLSID})."""
+    try:
+        return os.stat(parsing_name).st_mtime_ns
+    except (OSError, ValueError):
+        return 0
+
+
+@dataclass
+class IconLibrary:
+    """Desktop label -> processed IconAsset, cached.
+
+    Duplicate labels (the same name on user and public desktop) are told apart
+    by `occurrence`: the k-th icon with that name in UIA order maps to the k-th
+    shell item with that name (plan 3.2).
+    """
+    enumerate_fn: Callable[[], list[ShellEntry]] = field(default=lambda: enumerate_desktop())
+    fetch_fn: Callable[[str], IconImage] = field(default=lambda p: fetch_icon(p, ICON_SIZE))
+    mtime_fn: Callable[[str], int] = field(default=lambda p: file_mtime(p))
+    cache: LRUCache = field(default_factory=LRUCache)
+
+    def __post_init__(self):
+        self._by_name: dict[str, list[ShellEntry]] | None = None
+        self.refreshes = 0
+
+    def refresh(self) -> None:
+        by: dict[str, list[ShellEntry]] = {}
+        for e in self.enumerate_fn():
+            by.setdefault(e.display_name, []).append(e)
+        self._by_name = by
+        self.refreshes += 1
+
+    def resolve(self, name: str, occurrence: int = 0) -> ShellEntry | None:
+        fresh = self._by_name is None
+        if fresh:
+            self.refresh()
+        hits = self._by_name.get(name)
+        if not hits and not fresh:      # icon added or renamed since the last enumeration
+            self.refresh()
+            hits = self._by_name.get(name)
+        if not hits:
+            return None
+        return hits[min(occurrence, len(hits) - 1)]
+
+    def get(self, name: str, occurrence: int = 0) -> IconAsset | None:
+        entry = self.resolve(name, occurrence)
+        if entry is None:
+            log.warning("no shell item for desktop label %r", name)
+            return None
+        key = (entry.display_name, entry.parsing_name, self.mtime_fn(entry.parsing_name))
+        asset = self.cache.get(key)
+        if asset is not None:
+            return asset
+        t0 = time.perf_counter()
+        img = self.fetch_fn(entry.parsing_name)
+        fetch_ms = (time.perf_counter() - t0) * 1000
+        asset = process_icon(img, entry.display_name)
+        asset.fetch_ms = fetch_ms
+        self.cache.put(key, asset)
+        return asset
