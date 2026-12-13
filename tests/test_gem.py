@@ -282,6 +282,12 @@ def test_orbit_moves_without_covering_the_label(scene, scale):
         sky = np.broadcast_to(sky, r.shape)
         assert np.ptp(full[face, :3]) > 100
         assert np.array_equal(off[face], full[face])
+        # The coloured arms and satellite paths should reach well beyond the
+        # plaque on both sides, even when the backdrop is almost disabled.
+        outer = (r > 100) & (r < 140)
+        for side in (x < w/2, x >= w/2):
+            rgb = full[outer & side, :3]
+            assert np.count_nonzero(np.ptp(rgb, axis=1) > 45) > 300 * scale**2
         assert off[sky, 3].sum() == 0
         assert 0 < half[sky, 3].sum() < full[sky, 3].sum()
         assert np.abs(full[sky] - shot(2.1, 1.0)[sky]).max() > 100
