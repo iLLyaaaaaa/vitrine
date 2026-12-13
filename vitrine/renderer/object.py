@@ -159,7 +159,8 @@ class ObjectRenderer:
         return self._out.toImage(True)
 
     def render_layer(self, size: int, yaw: float, tilt: float, sweep: float | None = None,
-                     zoom: float = 1.0, sweep_gain: float = 1.0) -> int:
+                     zoom: float = 1.0, sweep_gain: float = 1.0,
+                     tint: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> int:
         """Render into the internal `size` px target and return its GL texture id
         (premultiplied, GL orientation). `zoom` < 1 draws the object smaller."""
         if self.shape is None:
@@ -188,6 +189,7 @@ class ObjectRenderer:
         p.setUniformValue1i("u_look", {"proto": 0, "acrylic": 1, "holo": 2}[s.look])
         p.setUniformValue("u_box", *[float(x) for x in s.box])
         p.setUniformValue("u_edge", *s.edge)
+        p.setUniformValue("u_tint", *tint)
         self.icon_tex.bind(0)
         (self.sdf_tex or self._dummy_sdf).bind(1)
         (self.label_tex or self._dummy_sdf).bind(2)

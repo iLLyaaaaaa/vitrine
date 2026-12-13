@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 from . import brand
 from . import config as C
 
-STYLE_LABELS = {"gem": "宝石台", "card": "抽卡出货", "holo": "全息投影", "random": "每次随机"}
+STYLE_LABELS = {"gem": "宝石台", "prism": "宝石台·棱彩", "card": "抽卡出货", "holo": "全息投影", "random": "每次随机"}
 
 
 class Tray(QObject):

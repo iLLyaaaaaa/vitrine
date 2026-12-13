@@ -243,7 +243,7 @@ def test_stage_builds_either_style(app):
     from vitrine.renderer.card_scene import CardScene
     from vitrine.renderer.gl import OffscreenGL
     from vitrine.stage import STYLES, make_style
-    assert STYLES == ("gem", "card", "holo")
+    assert STYLES == ("gem", "prism", "card", "holo")
     glw = OffscreenGL(16, 16, 0)
     sc, cls = make_style("card", glw)
     try:

@@ -309,7 +309,7 @@ class StageScene:
         p.release()
         target.release()
 
-    def _bloom(self, W: int, H: int, f: float, fx: float, mask=None) -> None:
+    def _bloom(self, W: int, H: int, f: float, fx: float, mask=None, on_print=BLOOM_ON_PRINT) -> None:
         g = self.gl
         g.glDisable(GL_BLEND)
         w2, h2 = self.H1a.width(), self.H1a.height()
@@ -332,7 +332,7 @@ class StageScene:
         self._glow_blend()
         p = self.bloom
         p.bind()
-        self._set_mask(p, mask, W, H)
+        self._set_mask(p, mask, W, H, on_print)
         self._bind_tex(0, self.H1a.texture())
         self._bind_tex(1, self.Qa.texture())
         p.setUniformValue1i("u_src", 0)
@@ -345,9 +345,25 @@ class StageScene:
         g.glDisable(GL_BLEND)
 
 
+def prism_tint(rgba: np.ndarray) -> tuple[float, float, float]:
+    """Sample opaque colour accents once per icon, ignoring neutral paper and shadows."""
+    sample = rgba[::4, ::4]
+    rgb = sample[sample[..., 3] >= 160, :3].astype(np.float32)
+    if len(rgb):
+        chroma = np.ptp(rgb, axis=1)
+        if chroma.max() >= 32:
+            colour = np.average(rgb, axis=0, weights=chroma ** 2)
+            spread = np.ptp(colour)
+            if spread >= 24:
+                return tuple(float(x) for x in 0.22 + 0.78 * (colour - colour.min()) / spread)
+    return (0.34, 0.76, 1.0)
+
+
 class GemScene(StageScene):
-    def __init__(self, glw: G.OffscreenGL) -> None:
+    def __init__(self, glw: G.OffscreenGL, prism: bool = False) -> None:
         super().__init__(glw)
+        self.prism = prism
+        self.tint = (0.0, 0.0, 0.0)
         self.object = ObjectRenderer(glw)
         self.fx_back = G.build_program("fullscreen.vert", "fx_back.frag")
         self.fx_front = G.build_program("fullscreen.vert", "fx_front.frag")
@@ -365,6 +381,8 @@ class GemScene(StageScene):
         label = None
         if asset.wants_label and asset.name:
             label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
+        if self.prism:
+            self.tint = prism_tint(asset.rgba)
         self.object.set_icon(asset, label=label)
         self._prev_layer = None
         self.tracker.reset()
@@ -384,7 +402,7 @@ class GemScene(StageScene):
         L = max(8, int(round(LAYER_PX * f / 2)) * 2)
         gx, gy = gem_center(frame, geo)
         obj_tex = self.object.render_layer(L, frame.yaw, frame.tilt, frame.sweep,
-                                           zoom=frame.scale, sweep_gain=fx)
+                                           zoom=frame.scale, sweep_gain=fx, tint=self.tint)
         left, top = int(round(gx - L / 2)), int(round(gy - L / 2))
         # glint from the previous frame's layer: reading this frame's back now
         # would stall the GPU in the middle of the frame (16 ms late is invisible)
@@ -415,6 +433,7 @@ class GemScene(StageScene):
         p.bind()
         self._common(p, geo, fx)
         k = frame.k
+        p.setUniformValue("u_tint", *self.tint)
         p.setUniformValue("u_obj", float(ox), float(oy))
         p.setUniformValue("u_gem", float(gx), float(gy))
         p.setUniformValue1f("u_ring_y", float(geo.ring_y))
@@ -449,7 +468,7 @@ class GemScene(StageScene):
             p = self.fx_front
             p.bind()
             self._common(p, geo, fx)
-            self._set_mask(p, mask, W, H, SPARKS_ON_PRINT)
+            self._set_mask(p, mask, W, H, 0.0 if self.prism else SPARKS_ON_PRINT)
             self._stars(p, front)
             self.tri.draw()
             p.release()
@@ -457,7 +476,7 @@ class GemScene(StageScene):
 
         # -- bloom (kept off the printed icon: acrylic look)
         if fx > 0:
-            self._bloom(W, H, f, fx, mask)
+            self._bloom(W, H, f, fx, mask, 0.0 if self.prism else BLOOM_ON_PRINT)
 
         # -- make it valid premultiplied alpha
         img = self._finish_image(W, H)

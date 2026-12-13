@@ -32,6 +32,7 @@ uniform float u_step;       // ray step factor (1 for exact SDFs)
 
 uniform sampler2D u_icon;   // premultiplied linear RGBA, mipmapped
 uniform sampler2D u_sdf;    // signed distance, icon units (R16F)
+uniform vec3  u_tint;       // black disables the prism trim
 uniform vec3  u_edge;       // fallback edge colour, linear
 uniform sampler2D u_label;  // the item's name over the icon (premultiplied linear), same uv
 uniform int   u_label_on;   // 0 none, 1 distance field, 2 box (see main)
@@ -229,7 +230,9 @@ void main() {
         vec3 prem = wf * tf.rgb + wb * tb.rgb * 0.85;           // the back is seen through the plate
         vec3 ink = prem / max(pa, 1e-4);
         float lit_p = 0.90 + 0.10 * diff + 0.05 * diff2;
-        ink = ink * lit_p + F * 0.25 * E + spec * 0.15 + band * 0.025;
+        bool prism = u_tint.r > 0.0;
+        if (prism) ink *= lit_p;
+        else ink = ink * lit_p + F * 0.25 * E + spec * 0.15 + band * 0.025;
         vec3 ink_s = lin2srgb(ink);
         // -- the glass: reflections, highlight, coloured edge glow, the band
         float Fg = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
@@ -238,6 +241,12 @@ void main() {
                    + edge * (0.008 + ws * (0.55 + 0.65 * diff))
                    + vec3(0.60, 0.75, 0.95) * 0.30 * ws * (0.35 + diff)
                    + band * (0.45 + 0.55 * ws);
+        if (prism) {
+            // Vary the reflection with the view, only on the bevel.
+            float facet = 0.5 + 0.5 * sin(7.0 * r_w.x + 4.0 * r_w.y);
+            vec3 opal = mix(u_tint, vec3(0.80, 0.64, 1.0), facet);
+            glass += ws * u_sweep_gain * (0.72 * opal * opal - 0.32 * glass);
+        }
         vec3 glass_s = min(lin2srgb(tonemap(glass)), vec3(GLASS_MAX));
         // low alpha: the glass adds light and barely hides what is behind it
         float ga = clamp(0.03 + 0.10 * ws + 0.55 * Fg, 0.0, GLASS_MAX);

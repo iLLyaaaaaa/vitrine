@@ -1,6 +1,6 @@
 """The live stage: hover events -> timeline -> scene -> overlay window.
 
-Styles: "gem" (GemScene + GemTimeline), "card" (S5: CardScene +
+Styles: "gem" / "prism" (GemScene + GemTimeline), "card" (S5: CardScene +
 CardTimeline) and "holo" (S6: HoloScene + HoloTimeline). Each style's
 scene is built on first use and kept.
 
@@ -32,13 +32,12 @@ from collections import deque
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from . import icons
+from .config import STYLES
 from .desktop import DesktopItem, Rect
 from .overlay import OverlayWindow, StageGeometry
 from .renderer.gem_scene import GemScene, SceneGeometry, backdrop_for_luminance
 from .renderer.gl import OffscreenGL
 from .renderer.timeline import GemTimeline
-
-STYLES = ("gem", "card", "holo")
 
 
 def make_style(style: str, glw: OffscreenGL):
@@ -51,8 +50,8 @@ def make_style(style: str, glw: OffscreenGL):
         from .renderer.holo_scene import HoloScene
         from .renderer.holo_timeline import HoloTimeline
         return HoloScene(glw), HoloTimeline
-    if style == "gem":
-        return GemScene(glw), GemTimeline
+    if style in ("gem", "prism"):
+        return GemScene(glw, prism=style == "prism"), GemTimeline
     raise ValueError(f"unknown style {style!r}")
 
 log = logging.getLogger(__name__)
@@ -237,7 +236,7 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style in ("gem", "holo") else "")
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style in ("gem", "prism", "holo") else "")
         low = f", degraded {self.degrader.scale:g}x" + (f" {self.degrader.fps_cap} fps" if self.degrader.fps_cap else "") \
             if self.degrader.level else ""
         return f"{self.style}: {asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px{low}"

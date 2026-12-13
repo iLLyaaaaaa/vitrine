@@ -211,6 +211,38 @@ def render(sc, t: float, fx: float = 1.0, geo: SceneGeometry = GEO, backdrop: fl
     return qimage_to_rgba(sc.render(tl.frame(t, fx), geo, fx, backdrop=backdrop))
 
 
+def test_prism_tint_ignores_paper_and_transparent_pixels():
+    from vitrine.renderer.gem_scene import prism_tint
+    img = np.full((64, 64, 4), 255, np.uint8)
+    img[:32] = (255, 0, 0, 0)
+    assert prism_tint(img) == (0.34, 0.76, 1.0)
+    img[32:40] = (12, 195, 60, 255)
+    r, g, b = prism_tint(img)
+    assert g > b > r > 0
+
+
+@pytest.mark.parametrize("paper", [35, 235])
+def test_prism_protects_name_and_face(scene, paper):
+    import dataclasses
+    from vitrine.stage import make_style
+    img = np.zeros((128, 128, 4), np.uint8)
+    img[6:-6, 6:-6] = (paper, paper, paper, 255)
+    asset = I.process_icon(I.icon_from_rgba(img), "报告.txt")
+    prism, _ = make_style("prism", scene.glw)
+    try:
+        prism.set_icon(dataclasses.replace(asset, category="document", generic=True))
+        for t in (0.55, 2.3):
+            low = render(prism, t, 0.0).astype(int)
+            high = render(prism, t, 1.0).astype(int)
+            assert (high[..., :3].max(axis=2) <= high[..., 3] + 1).all()
+            face = np.s_[166:210, 176:224, :3]
+            assert np.ptp(high[face]) > 100  # label against the paper
+            assert np.abs(high[face] - low[face]).max() <= 2
+            assert np.abs(high[255:285] - low[255:285]).mean() > 5
+    finally:
+        prism.close()
+
+
 def test_output_is_valid_premultiplied(scene):
     for t in (0.1, 0.3, 1.0, 2.3):
         img = render(scene, t)

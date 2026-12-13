@@ -286,7 +286,9 @@ def test_bench_reports_memory_and_fps(tmp_path, monkeypatch):
     monkeypatch.setenv("VITRINE_HOME", str(tmp_path))
     hover = HoverController(env=Env())
     st = BenchStage()
-    ctl = AppController(C.Config(style="random"), hover, stage=st, save_path=tmp_path / "c.json",
+    import random
+    ctl = AppController(C.Config(style="random"), hover, stage=st, rng=random.Random(3),
+                        save_path=tmp_path / "c.json",
                         monitor_at=lambda x, y: MON)
     try:
         res = bench.run(ctl, 12, show_ms=5, items=[ICON] * 4)

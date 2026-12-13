@@ -4,6 +4,7 @@
 // halo / disc / light column / ripples, and the sparkles behind the object.
 #include "fx_common.glsl"
 
+uniform vec3  u_tint;       // black selects the original gem stand
 uniform vec2  u_obj;        // stage object centre (where the object rests), px
 uniform vec2  u_gem;        // current object centre (moves during pop / retract), px
 uniform float u_ring_y;     // base ring centre y, px
@@ -25,6 +26,46 @@ void main() {
     // spotlight backdrop: darken around the stage (fx scales it)
     vec2 b = (P - (u_obj + vec2(0.0, 10.0 * f))) / (150.0 * f);
     float m_back = 1.0 - 0.45 * k * u_fx * u_backdrop * exp(-dot(b, b));
+
+    if (u_tint.r > 0.0) {
+        // A pair of silk-like caustics behind the plaque. Neither crosses the print.
+        vec2 q = (P - u_gem) / f;
+        float t = 0.65 * u_tau;
+        vec3 lilac = vec3(0.76, 0.54, 1.0);
+        vec3 light = mix(u_tint, lilac, 0.5 + 0.5 * sin(0.019 * q.x + t));
+        float veil = exp(-dot(q, q) / 9200.0);
+        float wave = 27.0 * sin(q.x * 0.023 + t) - 0.003 * sq(q.x);
+        float silk = exp(-sq((q.y - wave) / 19.0))
+                   + 0.65 * exp(-sq((q.y + wave + 34.0) / 30.0));
+        vec3 aura = light * veil * (0.13 + 0.34 * silk);
+
+        // Faceted elliptical plinth with a thin silver lip and a travelling reflection.
+        vec2 e = (P - vec2(u_obj.x, u_ring_y)) / u_ring_r;
+        float rho = length(e);
+        float ang = atan(e.y, e.x);
+        float phase = ang - t;
+        float glint = pow(sq(cos(phase)), 12.0);
+        vec3 crystal = mix(u_tint, lilac, 0.5 + 0.5 * cos(phase));
+        float nearSide = smoothstep(-0.08, 0.08, e.y);
+        float lower = length(e - vec2(0.0, 0.38));
+        float wall = smoothstep(0.96, 1.04, rho) * (1.0 - smoothstep(0.96, 1.04, lower));
+        float cut = abs(fract(atan(e.y - 0.19, e.x) * 3.8197186) - 0.5);
+        float facets = wall * (0.16 + 0.52 * cut + 0.22 * glint);
+        float lip = exp(-sq((rho - 1.0) / 0.054));
+        float rim = nearSide * exp(-sq((lower - 1.0) / 0.061));
+        float pool = exp(-sq(rho / 0.79));
+        vec3 base = crystal * (facets + 0.21 * pool + 0.43 * rim
+                    + 0.32 * exp(-sq((rho - 1.0) / 0.26)))
+                  + mix(crystal, vec3(1.0), 0.68) * lip * (0.52 + 0.68 * glint);
+        vec2 shadow = (P - u_shadow.xy) / u_shadow.zw;
+        float occlusion = 0.48 * u_shadow_k * exp(-1.6 * dot(shadow, shadow));
+        vec3 rgb = k * (0.14 * lip * crystal + u_fx * (aura + base))
+                 + stars(P) * mix(crystal, vec3(1.0), 0.55);
+        vec4 g = glow_layer(rgb);
+        float dark = max(occlusion, max(0.72 * (1.0 - m_back), k * u_fx * wall * 0.65));
+        frag = vec4(g.rgb, max(g.a, dark)) * fade;
+        return;
+    }
 
     // rays behind the object
     vec2 dr = P - u_gem;

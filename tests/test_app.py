@@ -1,4 +1,4 @@
-"""S7: settings take effect from the next hover, random shows all three, pause stops polling."""
+"""S7: settings take effect from the next hover, random shows all styles, pause stops polling."""
 from __future__ import annotations
 
 import random
@@ -108,7 +108,7 @@ def test_size_dwell_and_fps(setup):
     assert stage.fps == 30
 
 
-def test_random_shows_all_three(setup):
+def test_random_shows_all_styles(setup):
     env, hover, stage, ctl, _ = setup
     ctl.update(style="random")
     for _ in range(30):

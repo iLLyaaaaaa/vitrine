@@ -82,7 +82,7 @@ class AppController(QObject):
             self.stage.set_fps(cfg.fps)
             if cfg.style == "random":
                 if old is None or old.style != "random":
-                    # build all three now, so a random pick never stalls a hover
+                    # build all scenes now, so a random pick never stalls a hover
                     QTimer.singleShot(0, self.stage.warm)
             else:
                 self.stage.set_style(cfg.style)
