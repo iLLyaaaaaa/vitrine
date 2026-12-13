@@ -15,6 +15,7 @@ Geometry is in window pixels (top-left origin) plus `f` = px per proto px
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 
 import cv2
@@ -384,6 +385,13 @@ class BackdropScene(AcrylicScene):
     shader: str
     tint: tuple[float, float, float]
     follow_object = True
+    variant_count = 1
+    variant: int | None = None
+
+    def set_icon(self, asset: icons.IconAsset) -> None:
+        super().set_icon(asset)
+        if self.variant_count > 1:
+            self.variant = random.choice([v for v in range(self.variant_count) if v != self.variant])
 
     def __init__(self, glw: G.OffscreenGL) -> None:
         super().__init__(glw)
@@ -415,6 +423,8 @@ class BackdropScene(AcrylicScene):
         p.setUniformValue1f("u_time", float(frame.tau))
         p.setUniformValue1f("u_open", float(frame.k))
         p.setUniformValue1f("u_backdrop", float(backdrop))
+        if self.variant is not None:
+            p.setUniformValue1i("u_variant", self.variant)
         self.tri.draw()
         p.release()
 

@@ -1,11 +1,12 @@
 #version 330 core
-// Card draw: the five rating stars above the card (drawn after bloom, like
+// Card draw: the rating stars above the card (drawn after bloom, like
 // the prototype): gold gradient five-point stars with a light outline,
 // premultiplied "over".
 #include "fx_common.glsl"
 
 uniform int  u_nrating;
-uniform vec4 u_rating[5];   // x, y (window px), size (px, already times the pop scale), 0
+uniform vec3 u_tint;
+uniform vec4 u_rating[6];   // x, y (window px), size (px, already times the pop scale), 0
 
 // Five-point star distance (Inigo Quilez), point up in +y.
 float sd_star5(vec2 p, float r, float rf) {
@@ -26,7 +27,7 @@ out vec4 frag;
 void main() {
     vec2 P = pix();
     vec4 acc = vec4(0.0);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         if (i >= u_nrating) break;
         vec4 s = u_rating[i];
         float size = s.z;
@@ -38,7 +39,7 @@ void main() {
         float cover = clamp(0.5 - sd, 0.0, 1.0);    // 1 px antialiasing
         if (cover <= 0.0) continue;
         float t = clamp(d.y / size + 0.5, 0.0, 1.0);
-        vec3 fill = mix(vec3(1.0, 0.94, 0.63), vec3(0.90, 0.59, 0.12), t);
+        vec3 fill = mix(mix(u_tint, vec3(1.0), 0.73), u_tint * 0.82, t);
         float line = max(1.0, size / 24.0);
         float edge = clamp(sd + line + 0.5, 0.0, 1.0);   // outline band just inside the edge
         vec3 col = mix(fill, vec3(1.0, 1.0, 0.94), edge);

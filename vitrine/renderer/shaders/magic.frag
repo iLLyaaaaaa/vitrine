@@ -1,6 +1,7 @@
 #version 330 core
 #include "fx_common.glsl"
 
+uniform int u_variant;
 uniform vec2 u_center;
 uniform float u_time;
 uniform float u_open;
@@ -8,9 +9,10 @@ uniform float u_backdrop;
 out vec4 frag;
 
 const float TAU = 6.2831853;
-const vec3 gold = vec3(1.0, 0.61, 0.17);
+vec3 gold;
+vec3 violet;
 const vec3 pearl = vec3(1.0, 0.91, 0.58);
-const vec3 violet = vec3(0.53, 0.19, 1.0);
+
 
 // Screen-space filtering keeps the foreshortened floor markings legible.
 float ink(float d, float width) {
@@ -51,6 +53,10 @@ vec3 embers(vec2 p, float t) {
 }
 
 void main() {
+    gold = u_variant == 1 ? vec3(0.32,1.0,0.90) :
+           u_variant == 2 ? vec3(1.0,0.80,0.38) : vec3(1.0,0.61,0.17);
+    violet = u_variant == 1 ? vec3(0.18,0.46,1.0) :
+             u_variant == 2 ? vec3(1.0,0.16,0.39) : vec3(0.53,0.19,1.0);
     vec2 pixel = pix();
     vec2 p = (pixel-u_center)/u_f;
     float t = u_time;
@@ -77,7 +83,7 @@ void main() {
                   + ink(sector(r,theta+TAU/8.0,4.0).x-89.0,1.15);
     vec3 light = violet * (0.21*halo + 0.18*exp(-sq(r/90.0)));
     light += reveal * (gold * (0.83*rings + 0.62*filigree + 0.28*petals)
-                     + vec3(0.89,0.47,1.0)*0.78*lattice);
+                     + mix(violet,pearl,0.34)*0.78*lattice);
     light += seal * pearl * script * (0.68+0.32*pulse);
 
     // Eight orbiting jewel settings with faceted cores and staggered glints.
@@ -86,7 +92,7 @@ void main() {
     float bezel = ink(cut-9.4,1.25) + 0.58*ink(cut-12.8,0.85);
     float gem = 1.0-smoothstep(6.2,7.8,cut);
     float facet = 0.5+0.25*clamp(j.x,-1.0,1.0)+0.17*clamp(j.y,-1.0,1.0);
-    vec3 stone = mix(vec3(0.40,0.09,0.92),vec3(1.0,0.72,0.97),facet);
+    vec3 stone = mix(0.85*violet, mix(violet,vec3(1.0),0.73),facet);
     float shine = pow(0.5+0.5*cos(a-1.6*t),12.0);
     light += seal*(gold*bezel + stone*gem + violet*0.37*exp(-dot(j,j)/160.0)
                    + pearl*star_shape(j,6.0)*shine*0.72);

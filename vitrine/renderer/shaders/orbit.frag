@@ -1,6 +1,7 @@
 #version 330 core
 #include "fx_common.glsl"
 
+uniform int u_variant;
 uniform vec2 u_center;
 uniform float u_time;
 uniform float u_open;
@@ -68,7 +69,31 @@ vec3 orbit(vec2 point, vec2 axes, float angle, float phase, float radius, vec3 h
     transmittance *= smoothstep(1.03, 2.85, d);
     float halo = exp(-sq(d / 1.85));
     vec3 space = path * smoothstep(1.0, 1.75, d) + hue * 0.30 * halo;
-    if (radius > 10.0) {
+    if (radius > 10.0 && u_variant == 1) {
+        // Ocean, slowly turning continents and a little polar ice.
+        if (d < 1.0+aa) {
+            vec2 terrain = uv*3.5 + vec2(u_time*0.52, 0.0);
+            float land = noise2d(terrain)+0.32*noise2d(terrain*2.3);
+            vec3 surface = mix(vec3(0.08,0.35,0.98),vec3(0.18,0.95,0.52),
+                               smoothstep(0.62,0.74,land));
+            surface = mix(surface,vec3(0.95),smoothstep(0.65,0.90,abs(uv.y)));
+            moon = surface*(0.27+0.75*sun)+hue*pow(1.0-n.z,2.0);
+        }
+    } else if (radius > 10.0 && u_variant == 2) {
+        // A dark crust split by luminous moving fissures.
+        if (d < 1.0+aa) {
+            float lava = noise2d(uv*3.0+vec2(0.4*u_time,0.0));
+            float cracks = exp(-sq((lava-0.52)/0.083));
+            moon = vec3(0.26,0.06,0.12)*(0.7+sun)+vec3(1.0,0.52,0.04)*cracks
+                 + vec3(1.0,0.32,0.05)*sq(1.0-n.z);
+        }
+    } else if (radius > 10.0 && u_variant == 3) {
+        // Occulted star: dark disc, irregular corona and a diamond of light.
+        float a = atan(uv.y,uv.x);
+        moon = vec3(0.03,0.02,0.09) + hue*0.34*sq(1.0-n.z);
+        space += hue*exp(-sq((d-1.0)/0.45))*(0.62+0.43*sq(cos(7.0*a-u_time)))
+               + vec3(1.0,0.85,0.64)*star_shape(delta-size*vec2(0.8,-0.6),5.5);
+    } else if (radius > 10.0) {
         // A banded gas giant. Its equatorial ring passes behind the upper
         // hemisphere, then in front of the lower one.
         float latitude = uv.y + 0.13*n.z + 0.04*sin(5.0*uv.x + u_time);
@@ -81,7 +106,16 @@ vec3 orbit(vec2 point, vec2 axes, float angle, float phase, float radius, vec3 h
         if (uv.y >= 0.0) moon = mix(moon, silver, belt);
     } else {
         // Short diffraction spikes around the smaller sun.
-        space += hue * 0.42 * star_shape(delta, 8.0);
+        if (u_variant == 1) {
+            moon *= 0.75+0.25*noise2d(uv*5.0);
+        } else if (u_variant == 2) {
+            vec2 tangent = normalize(axes * vec2(-direction.y,direction.x));
+            float streak = abs(dot(delta,vec2(-tangent.y,tangent.x)));
+            float trail = exp(-sq(streak/2.8)-sq((dot(delta,tangent)+10.0)/13.0));
+            space += hue*trail*(1.0-smoothstep(21.0,34.0,length(delta)));
+        } else {
+            space += hue * 0.42 * star_shape(delta, 8.0);
+        }
     }
     return mix(space, moon, body);
 }
@@ -109,12 +143,17 @@ void main() {
     float arrival = smoothstep(0.12, 0.85, t);
     vec3 ice = vec3(0.35, 0.80, 1.0);
     vec3 gold = vec3(1.0, 0.68, 0.31);
+    if (u_variant == 1) { ice = vec3(0.14,0.94,0.72); gold = vec3(0.90,0.94,1.0); }
+    if (u_variant == 2) { ice = vec3(1.0,0.32,0.13); gold = vec3(0.33,0.89,1.0); }
+    if (u_variant == 3) { ice = vec3(1.0,0.49,0.85); gold = vec3(0.75,0.49,1.0); }
     float unfold = 1.0 - arrival;
     float throughIce = 1.0, throughGold = 1.0;
+    float phaseA = 0.87*t + 2.6 - 0.65*unfold + 1.57*float(u_variant);
+    float phaseB = 1.31*t - 0.9 - 0.48*unfold - 1.05*float(u_variant);
     vec3 planet = orbit(p, scale * vec2(137, 88), -0.46 + 0.53*unfold,
-                       0.87*t + 2.6 - 0.65*unfold, 12.5, ice, throughIce);
+                       phaseA, u_variant == 0 ? 12.5 : 15.0, ice, throughIce);
     vec3 sun = orbit(p, scale * vec2(115, 77), 0.65 - 0.49*unfold,
-                       1.31*t - 0.9 - 0.48*unfold, 7.0, gold, throughGold);
+                       phaseB, 7.0, gold, throughGold);
     float cloud = exp(-dot(p,p) / 11900.0);
     vec3 light = galaxy(p / scale, t);
     // A single soft outward wave as the orbital planes unfold.
@@ -123,7 +162,7 @@ void main() {
     light += vec3(0.85, 0.91, 1.0) * dust(p) * (1.0 - smoothstep(105.0, 165.0, length(p)));
     // Let the nearer body pass in front at a conjunction.
     light *= throughIce * throughGold;
-    if (sin(0.87*t + 2.6 - 0.65*unfold) > sin(1.31*t - 0.9 - 0.48*unfold))
+    if (sin(phaseA) > sin(phaseB))
         light += planet + throughIce * sun;
     else
         light += sun + throughGold * planet;

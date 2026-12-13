@@ -2,6 +2,29 @@
 from __future__ import annotations
 
 # slab: half width, half height, half thickness, corner radius, edge rounding (world)
+from dataclasses import dataclass
+import random
+
+
+@dataclass(frozen=True)
+class Rarity:
+    label: str
+    stars: int
+    weight: int
+    colour: tuple[float, float, float]
+
+
+SR = Rarity("SR", 3, 45, (0.55, 0.81, 1.0))
+SSR = Rarity("SSR", 4, 30, (1.0, 0.77, 0.32))
+UR = Rarity("UR", 5, 18, (0.83, 0.48, 1.0))
+SP = Rarity("SP", 6, 7, (1.0, 0.43, 0.66))
+RARITIES = (SR, SSR, UR, SP)
+
+
+def draw_rarity() -> Rarity:
+    return random.choices(RARITIES, weights=[r.weight for r in RARITIES])[0]
+
+
 HALF_W, HALF_H, HALF_THICKNESS = 0.70, 1.0, 0.035
 CORNER_RADIUS, EDGE_ROUND = 0.10, 0.03
 VW = 1.42                 # half view width of the 220 px card layer (world units)
@@ -33,8 +56,6 @@ STAR_ABOVE = 16           # proto px between the card's top and the rating row
 
 PURPLE = (0.6, 0.4, 1.0)        # charge rays
 PURPLE_RING = (0.65, 0.45, 1.0)
-GOLD_RAYS = (1.0, 0.8, 0.4)
-GOLD_RING = (1.0, 0.78, 0.35)
 
 
 def sweep_at(t_face: float) -> float | None:

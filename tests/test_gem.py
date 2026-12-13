@@ -255,7 +255,8 @@ def test_orbit_faces_forward_even_when_interrupted():
 
 
 @pytest.mark.parametrize("scale", [0.7, 1.0])
-def test_orbit_moves_without_covering_the_label(scene, scale):
+@pytest.mark.parametrize("variant", range(4))
+def test_orbit_moves_without_covering_the_label(scene, scale, variant):
     import dataclasses
     from vitrine.stage import make_style
     from vitrine.renderer.gl import qimage_to_rgba
@@ -268,6 +269,7 @@ def test_orbit_moves_without_covering_the_label(scene, scale):
     tl.start(0.0)
     try:
         sc.set_icon(dataclasses.replace(asset, generic=True, category="document"))
+        sc.variant = variant
         def shot(t, fx):
             return qimage_to_rgba(sc.render(tl.frame(t, fx), geo, fx,
                                             backdrop=backdrop_for_luminance(1.0))).astype(int)
@@ -312,7 +314,8 @@ def test_magic_retracts_from_current_pose():
 
 
 @pytest.mark.parametrize("scale", [0.7, 1.0])
-def test_magic_circle_lights_in_layers_behind_print(scene, scale):
+@pytest.mark.parametrize("variant", range(3))
+def test_magic_circle_lights_in_layers_behind_print(scene, scale, variant):
     import dataclasses
     from vitrine.stage import make_style
     from vitrine.renderer.gl import qimage_to_rgba
@@ -326,6 +329,7 @@ def test_magic_circle_lights_in_layers_behind_print(scene, scale):
     tl.start(0.0)
     try:
         sc.set_icon(dataclasses.replace(asset, generic=True, category="document"))
+        sc.variant = variant
 
         def shot(t, fx):
             return qimage_to_rgba(sc.render(tl.frame(t, fx), geo, fx,
@@ -345,6 +349,26 @@ def test_magic_circle_lights_in_layers_behind_print(scene, scale):
         assert off[arch, 3].max() == 0
         assert (full[..., :3].max(axis=2) <= full[..., 3] + 1).all()
         assert max(full[[0, -1], :, 3].max(), full[:, [0, -1], 3].max()) <= 3
+    finally:
+        sc.close()
+
+
+@pytest.mark.parametrize("style", ["orbit", "magic"])
+def test_backdrop_rolls_per_show_not_per_frame(scene, style):
+    from vitrine.stage import make_style, prepare_show
+    sc, cls = make_style(style, scene.glw)
+    asset = I.process_icon(I.icon_from_rgba(np.full((128, 128, 4), 255, np.uint8)), "same")
+    try:
+        previous = None
+        for _ in range(5):
+            tl = prepare_show(style, sc, cls, asset)
+            current = sc.variant
+            assert current in range(sc.variant_count) and current != previous
+            tl.start(0.0)
+            for t in (0.3, 1.8):
+                sc.render(tl.frame(t), GEO)
+                assert sc.variant == current
+            previous = current
     finally:
         sc.close()
 

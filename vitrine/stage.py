@@ -39,6 +39,17 @@ from .renderer.gl import OffscreenGL
 from .renderer.timeline import GemTimeline
 
 
+def prepare_show(style, scene, timeline_cls, asset):
+    """Roll once for both the texture and the timeline, on desktop and in preview."""
+    if style == "card":
+        from .renderer.styles.card import draw_rarity
+        rarity = draw_rarity()
+        scene.set_icon(asset, rarity)
+        return timeline_cls(rarity)
+    scene.set_icon(asset)
+    return timeline_cls()
+
+
 def make_style(style: str, glw: OffscreenGL):
     """(scene, timeline class) for a style name."""
     if style == "crystal":
@@ -227,14 +238,14 @@ class GemStage(QObject):
             return "no icon"
         load_ms = (time.perf_counter() - t0) * 1000
         self.scene, self.timeline_cls = self._scenes[self.style]
-        self.scene.set_icon(asset)            # with the name on its face for generic icons
+        timeline = prepare_show(self.style, self.scene, self.timeline_cls, asset)
         # how bright is the wallpaper here? (only measurable while we are hidden)
         if not self.window.isVisible():
             lum = screen_luminance(geo.window)
             self.backdrop = 1.0 if lum is None else backdrop_for_luminance(lum)
         self.geo, self.name = geo, item.name
         self.scene_geo = scene_geometry(geo, self.degrader.scale)
-        self.timeline = self.timeline_cls()
+        self.timeline = timeline
         now = time.monotonic()
         self.timeline.start(now)
         self.stats = FrameStats(started=now)

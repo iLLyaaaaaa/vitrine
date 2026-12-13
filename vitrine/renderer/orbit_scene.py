@@ -16,4 +16,5 @@ class OrbitTimeline(GemTimeline):
 
 class OrbitScene(BackdropScene):
     shader = "orbit.frag"
+    variant_count = 4  # ringed giant, ocean world, lava world, eclipse
     tint = (0.42, 0.72, 1.0)

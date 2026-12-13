@@ -69,16 +69,16 @@ class PreviewView(QWidget):
         return self._asset
 
     def play(self, style: str, fx: float, fps: int) -> None:
-        from .stage import make_style, scene_geometry
+        from .stage import make_style, prepare_show, scene_geometry
         if style not in self._scenes:
             self._scenes[style] = make_style(style, self.stage.glw)
         scene, tl_cls = self._scenes[style]
-        scene.set_icon(self.asset())
+        timeline = prepare_show(style, scene, tl_cls, self.asset())
         dpr = self.devicePixelRatioF() or 1.0
         self.geo = preview_geometry(round(self.width() * dpr), round(self.height() * dpr))
         self.scene_geo = scene_geometry(self.geo)
         self.style, self.fx = style, fx
-        self.timeline = tl_cls()
+        self.timeline = timeline
         self._t0 = time.monotonic()
         self.timeline.start(self._t0)
         self.frames = 0

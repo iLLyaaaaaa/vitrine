@@ -21,5 +21,6 @@ class MagicTimeline(GemTimeline):
 
 class MagicScene(BackdropScene):
     shader = "magic.frag"
+    variant_count = 3  # violet/gold, frost, rose
     tint = (1.0, 0.56, 0.22)
     follow_object = False

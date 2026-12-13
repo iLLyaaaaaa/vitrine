@@ -37,8 +37,9 @@ class CardScene(StageScene):
         warm[8:56, 8:56] = 255
         cardface.make_front(warm, "文档 Aa.txt")
 
-    def set_icon(self, asset: icons.IconAsset) -> None:
-        front = cardface.make_front(asset.rgba, asset.name)
+    def set_icon(self, asset: icons.IconAsset, rarity: C.Rarity = C.UR) -> None:
+        self.rarity = rarity
+        front = cardface.make_front(asset.rgba, asset.name, rarity)
         self.card.set_faces(front, self.back_face)
         self._prev_layer = None
         self.tracker.reset()
@@ -93,6 +94,7 @@ class CardScene(StageScene):
         p.setUniformValue1f("u_ring_y", float(geo.ring_y))
         p.setUniformValue1f("u_backdrop", float(k * 1.3 * fx * backdrop))
         tau = frame.tau
+        p.setUniformValue1i("u_rank", self.rarity.stars)
         p.setUniformValue1f("u_reveal", float(tau - C.T_BURST) if frame.flipped else -1.0)
         if not frame.flipped:
             q = frame.charge
@@ -107,7 +109,7 @@ class CardScene(StageScene):
             p.setUniformValue1f("u_circ_k", float(k * (0.5 + 0.5 * q) * (0.25 + 0.75 * fx)))
             p.setUniformValue("u_circ_col", *[float(c) for c in C.PURPLE_RING])
         else:
-            p.setUniformValue("u_ray_col", *[float(c) for c in C.GOLD_RAYS])
+            p.setUniformValue("u_ray_col", *self.rarity.colour)
             p.setUniformValue("u_ray_n", 9.0, 13.0)
             p.setUniformValue1f("u_ray_tau", float(tau))
             p.setUniformValue1f("u_ray_reach", 105.0)
@@ -115,7 +117,7 @@ class CardScene(StageScene):
             p.setUniformValue1f("u_ray_k", float(k * 0.9 * fx))
             p.setUniformValue("u_circ_r", float(80 * f), float(19 * f))
             p.setUniformValue1f("u_circ_k", float(k * (0.25 + 0.75 * fx)))
-            p.setUniformValue("u_circ_col", *[float(c) for c in C.GOLD_RING])
+            p.setUniformValue("u_circ_col", *self.rarity.colour)
         p.setUniformValue1f("u_circ_phase", float(tau * 2))
         rx = 46 * (0.3 + 0.7 * abs(math.cos(frame.yaw))) * (0.4 + 0.6 * k) * f
         p.setUniformValue("u_shadow", float(ox), float(geo.ring_y), float(max(rx, 1e-3)), float(9 * f))
@@ -163,8 +165,9 @@ class CardScene(StageScene):
             p = self.rating
             p.bind()
             p.setUniformValue("u_win", float(W), float(H))
-            vals = np.array([(ox + r.x * f, gy + r.y * f, r.size * r.scale * f, 0.0) for r in frame.rating[:5]],
+            vals = np.array([(ox + r.x * f, gy + r.y * f, r.size * r.scale * f, 0.0) for r in frame.rating],
                             np.float32)
+            p.setUniformValue("u_tint", *self.rarity.colour)
             p.setUniformValue1i("u_nrating", len(vals))
             g.glUniform4fv(p.uniformLocation("u_rating"), len(vals), vals.ravel())
             self.tri.draw()

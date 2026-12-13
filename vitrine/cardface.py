@@ -3,7 +3,7 @@
 Front: purple radial background with soft rays, gold frame with a thin inner
 line, a warm glow behind the item's icon, the icon, a gold ribbon with the
 item's desktop name on a dark plate (large, two lines when long, then
-elided in the middle keeping the extension), "SSR".
+elided in the middle keeping the extension), and a rarity badge.
 Back: dark violet diamond grid, gilt inlays and a compass rose, made once.
 
 Both are CARD_W x CARD_H RGBA uint8, sRGB. The card is opaque, so the alpha
@@ -206,7 +206,7 @@ def _ornaments(p, *, back: bool) -> None:
     p.restore()
 
 
-def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
+def make_front(icon_rgba: np.ndarray, name: str, rarity: C.Rarity = C.UR) -> np.ndarray:
     """Card front for an icon (straight RGBA, any square size) and its name."""
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QRadialGradient
@@ -263,15 +263,15 @@ def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(*NAME_INK))
     p.drawPath(path)
-    # SSR badge: dark outline, golden fill (prototype)
+    # Rarity stays visible even with effects disabled.
     badge = QPainterPath()
-    badge.addText(QPointF(62, 62 + _metrics(64).ascent()), name_font(64), "SSR")
+    badge.addText(QPointF(62, 62 + _metrics(64).ascent()), name_font(64), rarity.label)
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.setPen(QPen(QColor(90, 40, 10), 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                   Qt.PenJoinStyle.RoundJoin))
     p.drawPath(badge)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(255, 225, 120))
+    p.setBrush(QColor.fromRgbF(*[0.30 + 0.70*c for c in rarity.colour]))
     p.drawPath(badge)
     p.end()
 

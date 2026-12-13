@@ -2,7 +2,7 @@
 
 rise 0.45 s face down (ease-out-back from the icon) -> charge 0.6 s (tremble,
 purple light drawn in) -> flip 0.4 s (overshoot); half way through the flip a
-white flash, a shockwave and confetti, then five rating stars pop in one by
+white flash, a shockwave and confetti, then the rating stars pop in one by
 one; after that a gentle sway with a glint sweep every 2 s. Retract 0.4 s.
 
 Units: seconds and proto px (48 px icon), like timeline.py. Particle and star
@@ -134,17 +134,18 @@ def confetti_stars(burst: float, tau: float, k: float, count: int) -> list[Star]
     return out
 
 
-def rating_stars(burst: float, scale: float, shrink: float) -> list[RatingStar]:
+def rating_stars(burst: float, scale: float, shrink: float, count: int) -> list[RatingStar]:
     out = []
-    for j in range(5):
+    centre = (count - 1) / 2
+    for j in range(count):
         q = (burst - C.STAR_DELAY - j * C.STAR_STEP) / C.STAR_POP
         if q <= 0:
             continue
         sc = ease_out_back(min(1.0, q), 2.2) * shrink
         if sc <= 0.05:
             continue
-        y = -(C.CARD_HALF_PX * scale + C.STAR_ABOVE + C.STAR_SIZE / 2) + abs(j - 2) * 4
-        out.append(RatingStar((j - 2) * C.STAR_GAP, y, C.STAR_SIZE, sc,
+        y = -(C.CARD_HALF_PX * scale + C.STAR_ABOVE + C.STAR_SIZE / 2) + abs(j - centre) * 4
+        out.append(RatingStar((j - centre) * C.STAR_GAP, y, C.STAR_SIZE, sc,
                               0.5 * math.exp(-max(0.0, q - 1) * 3)))
     return out
 
@@ -152,7 +153,8 @@ def rating_stars(burst: float, scale: float, shrink: float) -> list[RatingStar]:
 class CardTimeline:
     """rise -> charge -> flip -> show, then retract (0.4 s); wall-clock seconds."""
 
-    def __init__(self) -> None:
+    def __init__(self, rarity: C.Rarity = C.UR) -> None:
+        self.rarity = rarity
         self.t_pop: float | None = None
         self.t_ret: float | None = None
         self._p_at_ret = 1.0
@@ -189,7 +191,7 @@ class CardTimeline:
         burst = f.burst if f.burst is not None else (self._burst_at_ret if f.phase == "ret" else None)
         if burst is not None:
             shrink = f.p / self._p_at_ret if f.phase == "ret" else 1.0
-            f.rating = rating_stars(burst, f.scale, shrink)
+            f.rating = rating_stars(burst, f.scale, shrink, self.rarity.stars)
         return f
 
     def _frame(self, now: float) -> CardFrame:

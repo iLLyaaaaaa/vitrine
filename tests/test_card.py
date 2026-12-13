@@ -249,6 +249,45 @@ def test_card_print_stays_clear_during_sweep_and_confetti(scene):
         scene.set_icon(sample_asset())
 
 
+def test_draw_rolls_once_and_keeps_badge_stars_and_fx_in_sync(scene, monkeypatch):
+    from vitrine.stage import prepare_show
+    from vitrine.renderer.gl import qimage_to_rgba
+    from vitrine import cardface
+    assert [(r.label, r.stars, r.weight) for r in C.RARITIES] == [
+        ("SR", 3, 45), ("SSR", 4, 30), ("UR", 5, 18), ("SP", 6, 7)]
+    draws = iter(C.RARITIES)
+    def draw(pool, weights):
+        assert tuple(pool) == C.RARITIES
+        assert weights == [45, 30, 18, 7]
+        return [next(draws)]
+    monkeypatch.setattr(C.random, "choices", draw)
+    asset = sample_asset("Microsoft Visual Studio Code")
+    images = []
+    badges = []
+    try:
+        for rank in C.RARITIES:
+            tl = prepare_show("card", scene, CardTimeline, asset)
+            assert tl.rarity == scene.rarity == rank
+            tl.start(0.0)
+            frame = tl.frame(2.35)
+            assert len(frame.rating) == rank.stars
+            assert sum(star.x for star in frame.rating) == pytest.approx(0)
+            face = cardface.make_front(asset.rgba, asset.name, rank)
+            badges.append(face[50:150, 50:220, :3])
+            image = qimage_to_rgba(scene.render(frame, GEO)).astype(int)
+            off = qimage_to_rgba(scene.render(tl.frame(2.35, 0), GEO, 0)).astype(int)
+            assert np.abs(image[229:244, 180:220] - off[229:244, 180:220]).max() <= 2
+            images.append(image[128:252, 60:140])
+            tl.retract(2.4)
+            assert len(tl.frame(2.5).rating) == rank.stars
+        for i in range(4):
+            for j in range(i):
+                assert not np.array_equal(badges[i], badges[j])
+                assert np.abs(images[i] - images[j]).mean() > 10
+    finally:
+        scene.set_icon(sample_asset())
+
+
 def test_effect_strength_changes_the_picture(scene):
     imgs = {fx: render(scene, 2.2, fx).astype(np.float32) for fx in (0.0, 0.5, 1.0)}
     assert np.abs(imgs[0.5] - imgs[0.0]).mean() > 3
