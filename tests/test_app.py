@@ -111,7 +111,7 @@ def test_size_dwell_and_fps(setup):
 def test_random_shows_all_styles(setup):
     env, hover, stage, ctl, _ = setup
     ctl.update(style="random")
-    for _ in range(30):
+    for _ in range(12 * len(C.STYLES)):
         hover_once(ctl)
     seen = [s for s, _ in stage.shown]
     assert set(seen) == set(C.STYLES)

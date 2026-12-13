@@ -85,7 +85,7 @@ def glw(app):  # noqa: F811
     g.close()
 
 
-@pytest.mark.parametrize("style", ["gem", "card", "holo"])
+@pytest.mark.parametrize("style", C.STYLES)
 def test_low_resolution_render_looks_like_the_full_one(glw, style):
     from vitrine.renderer.gl import qimage_to_rgba
     from vitrine.stage import make_style

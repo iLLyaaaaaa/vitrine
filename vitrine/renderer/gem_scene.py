@@ -359,17 +359,12 @@ def prism_tint(rgba: np.ndarray) -> tuple[float, float, float]:
     return (0.34, 0.76, 1.0)
 
 
-class GemScene(StageScene):
-    def __init__(self, glw: G.OffscreenGL, prism: bool = False) -> None:
+class AcrylicScene(StageScene):
+    """A shaped acrylic plaque with the desktop name printed on generic icons."""
+
+    def __init__(self, glw: G.OffscreenGL) -> None:
         super().__init__(glw)
-        self.prism = prism
-        self.tint = (0.0, 0.0, 0.0)
         self.object = ObjectRenderer(glw)
-        self.fx_back = G.build_program("fullscreen.vert", "fx_back.frag")
-        self.fx_front = G.build_program("fullscreen.vert", "fx_front.frag")
-        self.glint: Star | None = None
-        self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
-        self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
         # load the fonts now (CJK fallback takes ~0.1 s), not on the first hover
         warm = np.zeros((64, 64, 4), np.uint8)
         warm[4:60, 4:60] = 255
@@ -381,9 +376,24 @@ class GemScene(StageScene):
         label = None
         if asset.wants_label and asset.name:
             label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
+        self.object.set_icon(asset, label=label)
+
+
+class GemScene(AcrylicScene):
+    def __init__(self, glw: G.OffscreenGL, prism: bool = False) -> None:
+        super().__init__(glw)
+        self.prism = prism
+        self.tint = (0.0, 0.0, 0.0)
+        self.fx_back = G.build_program("fullscreen.vert", "fx_back.frag")
+        self.fx_front = G.build_program("fullscreen.vert", "fx_front.frag")
+        self.glint: Star | None = None
+        self.tracker = GlintTracker(glass_only=self.object.look == "acrylic")
+        self._prev_layer: np.ndarray | None = None   # last frame's object layer, for the glint
+
+    def set_icon(self, asset: icons.IconAsset) -> None:
+        super().set_icon(asset)
         if self.prism:
             self.tint = prism_tint(asset.rgba)
-        self.object.set_icon(asset, label=label)
         self._prev_layer = None
         self.tracker.reset()
 

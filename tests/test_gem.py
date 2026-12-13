@@ -243,6 +243,55 @@ def test_prism_protects_name_and_face(scene, paper):
         prism.close()
 
 
+def test_orbit_faces_forward_even_when_interrupted():
+    from vitrine.renderer.orbit_scene import OrbitTimeline
+    tl = OrbitTimeline()
+    tl.start(0.0)
+    assert all(abs(tl.frame(t).yaw) <= 0.3 for t in np.arange(0, 12, 0.1))
+    before = tl.frame(0.24)
+    tl.retract(0.24)
+    assert tl.frame(0.24).yaw == pytest.approx(before.yaw)
+    assert tl.done(0.6)
+
+
+@pytest.mark.parametrize("scale", [0.7, 1.0])
+def test_orbit_moves_without_covering_the_label(scene, scale):
+    import dataclasses
+    from vitrine.stage import make_style
+    from vitrine.renderer.gl import qimage_to_rgba
+    img = np.full((128, 128, 4), 255, np.uint8)
+    asset = I.process_icon(I.icon_from_rgba(img), "报告.txt")
+    sc, timeline = make_style("orbit", scene.glw)
+    w, h = int(400 * scale), int(370 * scale)
+    geo = SceneGeometry(w, h, scale, (w/2, h/2), (w/2, h/2), 270*scale, (0, 0, w, h))
+    tl = timeline()
+    tl.start(0.0)
+    try:
+        sc.set_icon(dataclasses.replace(asset, generic=True, category="document"))
+        def shot(t, fx):
+            return qimage_to_rgba(sc.render(tl.frame(t, fx), geo, fx,
+                                            backdrop=backdrop_for_luminance(1.0))).astype(int)
+        off, half, full = [shot(1.3, fx) for fx in (0.0, 0.5, 1.0)]
+        y, x = np.ogrid[:h, :w]
+        r = np.hypot(x-w/2, y-h/2) / scale
+        face = r < 30
+        # The tilted square's glass corners can extend beyond radius 95.
+        # Sample outside the entire object viewport, including its bob.
+        from vitrine.renderer.timeline import LAYER_PX
+        sky = np.abs(x - w/2) / scale > LAYER_PX / 2 + 2
+        sky = np.broadcast_to(sky, r.shape)
+        assert np.ptp(full[face, :3]) > 100
+        assert np.array_equal(off[face], full[face])
+        assert off[sky, 3].sum() == 0
+        assert 0 < half[sky, 3].sum() < full[sky, 3].sum()
+        assert np.abs(full[sky] - shot(2.1, 1.0)[sky]).max() > 100
+        assert (full[..., :3].max(axis=2) <= full[..., 3] + 1).all()
+        assert (255 - full[sky, 3] + full[sky, :3].min(axis=1)).mean() > 235
+        assert max(full[[0, -1], :, 3].max(), full[:, [0, -1], 3].max()) <= 3
+    finally:
+        sc.close()
+
+
 def test_output_is_valid_premultiplied(scene):
     for t in (0.1, 0.3, 1.0, 2.3):
         img = render(scene, t)
