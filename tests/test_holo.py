@@ -59,6 +59,18 @@ def test_retract_shrinks_into_the_base():
     assert not tl.done(3.39) and tl.done(3.41)
 
 
+def test_retract_keeps_unprinted_rows_hidden():
+    tl = HoloTimeline()
+    tl.start(0.0)
+    before = tl.frame(0.32)
+    tl.retract(0.32)
+    after = tl.frame(0.32)
+    assert before.reveal is not None and after.reveal == before.reveal
+    assert (after.lift, after.scale, after.k) == pytest.approx((1, 1, before.k))
+    assert tl.frame(0.4).reveal == before.reveal
+    assert tl.done(0.8)
+
+
 def test_shape_params_for_the_hologram():
     from vitrine.renderer.object import ShapeParams
     s = ShapeParams(sample_asset(), look="holo")
@@ -131,6 +143,35 @@ def test_effect_strength_changes_the_picture(scene):
 def test_effects_fade_out_at_the_stage_edge(scene):
     a = render(scene, 3.0)[..., 3].astype(int)
     assert max(a[0].max(), a[-1].max(), a[:, 0].max(), a[:, -1].max()) <= 3
+
+
+@pytest.mark.parametrize("paper", [32, 245])
+def test_hud_variants_preserve_print_and_change_only_on_new_show(scene, paper):
+    import dataclasses
+    from vitrine import icons
+    rgba = np.full((128, 128, 4), paper, np.uint8)
+    rgba[..., 3] = 255
+    asset = icons.process_icon(icons.icon_from_rgba(rgba), "报告.txt")
+    asset = dataclasses.replace(asset, category="document", generic=True)
+    images = []
+    face = np.s_[169:208, 178:222, :3]
+    try:
+        for i in range(3):
+            prev = scene.variant
+            scene.set_icon(asset)
+            assert scene.variant != prev
+            scene.variant = i
+            full = render(scene, 5.0, 1.0).astype(int)
+            off = render(scene, 5.0, 0.0).astype(int)
+            assert scene.variant == i
+            assert np.ptp(full[face]) > 100
+            assert np.abs(full[face] - off[face]).max() <= 2
+            for image in images:
+                assert np.abs(full[90:260, 65:120] - image[90:260, 65:120]).mean() > 5
+                assert np.array_equal(full[face], image[face])
+            images.append(full)
+    finally:
+        scene.set_icon(sample_asset())
 
 
 def test_frame_cost(scene):

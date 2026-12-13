@@ -105,6 +105,7 @@ class HoloTimeline:
         self.t_pop: float | None = None
         self.t_ret: float | None = None
         self._p_at_ret = 1.0
+        self._reveal_at_ret = None
 
     def start(self, now: float) -> None:
         self.t_pop, self.t_ret = now, None
@@ -116,6 +117,7 @@ class HoloTimeline:
         self.t_ret = now
         # retracting mid-projection collapses what is there, from its strength
         self._p_at_ret = max(f.k, 1e-3)
+        self._reveal_at_ret = f.reveal
 
     @property
     def retracting(self) -> bool:
@@ -152,11 +154,11 @@ class HoloTimeline:
         elif phase == "show":
             k, base_k, reveal = 1.0, 1.0, None
         else:
-            k, base_k, reveal = p, p, None
+            k, base_k, reveal = p, p, self._reveal_at_ret
         yaw = 2 * math.pi / H.TURN_PERIOD * tau
         bob = H.BOB_PX * math.sin(tau * H.BOB_RATE)
-        scale = 1.0 if phase != "ret" else 0.4 + 0.6 * p
-        lift = 1.0 if phase != "ret" else p
+        lift = 1.0 if phase != "ret" else p / self._p_at_ret
+        scale = 0.4 + 0.6 * lift
         glitch = None
         dt = tau - H.GLITCH_AT
         if phase != "ret" and 0 <= dt < H.GLITCH_LEN:

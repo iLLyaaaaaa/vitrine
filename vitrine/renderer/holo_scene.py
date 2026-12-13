@@ -8,6 +8,8 @@ finish. Same geometry and blending rules as the other styles (gem_scene).
 """
 from __future__ import annotations
 
+import random
+
 import numpy as np
 from PySide6.QtGui import QImage
 
@@ -32,6 +34,7 @@ def holo_center(frame: HoloFrame, geo: SceneGeometry) -> tuple[float, float]:
 class HoloScene(StageScene):
     def __init__(self, glw: G.OffscreenGL) -> None:
         super().__init__(glw)
+        self.variant = None
         self.object = ObjectRenderer(glw, look="holo")
         self.fx_back = G.build_program("fullscreen.vert", "holo_back.frag")
         self.layer = G.build_program("fullscreen.vert", "holo_layer.frag")
@@ -46,6 +49,7 @@ class HoloScene(StageScene):
         if asset.wants_label and asset.name:
             label = make_label(asset.name, asset.rgba, keep_ext=asset.category != "folder")
         self.object.set_icon(asset, label=label)
+        self.variant = random.choice([i for i in range(len(H.PALETTES)) if i != self.variant])
 
     def render(self, frame: HoloFrame, geo: SceneGeometry, fx: float = 1.0,
                measure: bool = False, backdrop: float = 1.0) -> QImage:
@@ -63,6 +67,7 @@ class HoloScene(StageScene):
         gy = oy + frame.bob * f
         base_y = oy + H.BASE_BELOW * f
         k = frame.k
+        colour = H.PALETTES[self.variant]
 
         # -- behind the icon
         self.S.bind()
@@ -88,7 +93,10 @@ class HoloScene(StageScene):
         rings = np.array(H.RINGS, np.float32)
         g.glUniform3fv(p.uniformLocation("u_rings"), 3, rings.ravel())
         p.setUniformValue1f("u_ring_gain", float(H.RING_GAIN))
-        p.setUniformValue("u_col", *[float(c) for c in H.COLOR])
+        p.setUniformValue("u_col", *colour)
+        p.setUniformValue1i("u_variant", self.variant)
+        scan_y = frame.reveal - LAYER_PX/2 if frame.phase == "pop" else -120.0
+        p.setUniformValue1f("u_scan_y", float(scan_y))
         self._stars(p, [])
         self.tri.draw()
         p.release()
@@ -119,23 +127,26 @@ class HoloScene(StageScene):
         self.tri.draw()
         p.release()
 
+        # Block particle and bloom light on the projected print, including text.
+        mask = (tex, left, H_ - top - Ls, Ls)
         # -- data particles
         g.glViewport(0, 0, W, H_)
-        bits = [Star(ox + x * f, oy + y * f, 2 * f, H.COLOR, inten, True)
+        bits = [Star(ox + x * f, oy + y * f, 2 * f, colour, inten, True)
                 for x, y, inten in frame.data if inten > 0.002]
         if bits:
             self._glow_blend()
             p = self.fx_front
             p.bind()
             self._common(p, geo, fx)
-            p.setUniformValue("u_col", *[float(c) for c in H.COLOR])
+            p.setUniformValue("u_col", *colour)
+            self._set_mask(p, mask, W, H_, on_print=0.0)
             self._stars(p, bits)
             self.tri.draw()
             p.release()
         self.S.release()
 
         if fx > 0:
-            self._bloom(W, H_, f, fx)
+            self._bloom(W, H_, f, fx, mask, on_print=0.0)
 
         img = self._finish_image(W, H_)
         if measure:

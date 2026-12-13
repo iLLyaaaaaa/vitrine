@@ -208,19 +208,17 @@ void main() {
     }
 
     if (u_look == 2) {
-        // -- hologram (styles.py render_holo, v2): the icon's own colours x 0.55
-        // with a light cyan tint, nearly opaque; cyan sides, rim and edge line
+        // Hologram: keep the print opaque so the HUD cannot shine through text.
         const vec3 cyan = vec3(0.25, 0.85, 1.0);
         vec4 t = n.z >= 0.0 ? tf : tb;
         float lum = dot(t.rgb, vec3(0.3, 0.55, 0.15));
-        vec3 face = t.rgb * 0.55 + cyan * (0.07 + 0.25 * lum);
+        vec3 face = t.rgb * 0.84 + cyan * (0.018 + 0.11 * lum);
         float rim = pow(1.0 - nv, 2.5);
         // near the outline (the prototype's square: max(|x|, |y|) 0.80 .. 0.96)
         float dw = sd2(vec2(p.x, -p.y) * u_k) / u_k;
         float edge_xy = smooth01(-0.20, -0.04, dw);
         vec3 c = face * (wf + wb) + cyan * ws + cyan * (rim * 0.7 + edge_xy * 0.45);
-        float a = clamp(0.93 + 0.07 * lum + ws * 0.3 + rim * 0.2, 0.0, 1.0);
-        frag = vec4(lin2srgb(1.0 - exp(-c * 1.25)) * a, a);
+        frag = vec4(lin2srgb(1.0 - exp(-c * 1.25)), 1.0);
         return;
     }
 
