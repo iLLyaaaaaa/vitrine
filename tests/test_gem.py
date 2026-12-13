@@ -399,6 +399,10 @@ def test_crystal_glass_surrounds_the_print(scene, scale, paper):
         for t in (0.5, 1.4, 2.8, 4.2, 5.6):
             assert shot(t, 0)[r > 106, 3].max() == 0
         assert 0 < half[rim, 3].mean() < full[rim, 3].mean()
+        # Dense glass at the rim, with a clean silhouette instead of a halo.
+        assert full[rim, 3].mean() > 235
+        outside = (r > 121) & (r < 136) & (y < 0)
+        assert full[outside, 3].mean() < 1
         assert full[base, 3].min() > 240
         assert np.abs(full[rim, :3] - shot(2.8, 1)[rim, :3]).mean() > 10
         assert (full[..., :3].max(axis=2) <= full[..., 3] + 1).all()
