@@ -14,10 +14,10 @@ class Rarity:
     colour: tuple[float, float, float]
 
 
-SR = Rarity("SR", 3, 45, (0.55, 0.81, 1.0))
-SSR = Rarity("SSR", 4, 30, (1.0, 0.77, 0.32))
-UR = Rarity("UR", 5, 18, (0.83, 0.48, 1.0))
-SP = Rarity("SP", 6, 7, (1.0, 0.43, 0.66))
+SR = Rarity("SR", 3, 20, (0.55, 0.81, 1.0))
+SSR = Rarity("SSR", 4, 25, (1.0, 0.77, 0.32))
+UR = Rarity("UR", 5, 30, (0.83, 0.48, 1.0))
+SP = Rarity("SP", 6, 25, (1.0, 0.43, 0.66))
 RARITIES = (SR, SSR, UR, SP)
 
 

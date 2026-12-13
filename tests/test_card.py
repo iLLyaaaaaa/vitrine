@@ -254,11 +254,11 @@ def test_draw_rolls_once_and_keeps_badge_stars_and_fx_in_sync(scene, monkeypatch
     from vitrine.renderer.gl import qimage_to_rgba
     from vitrine import cardface
     assert [(r.label, r.stars, r.weight) for r in C.RARITIES] == [
-        ("SR", 3, 45), ("SSR", 4, 30), ("UR", 5, 18), ("SP", 6, 7)]
+        ("SR", 3, 20), ("SSR", 4, 25), ("UR", 5, 30), ("SP", 6, 25)]
     draws = iter(C.RARITIES)
     def draw(pool, weights):
         assert tuple(pool) == C.RARITIES
-        assert weights == [45, 30, 18, 7]
+        assert weights == [20, 25, 30, 25]
         return [next(draws)]
     monkeypatch.setattr(C.random, "choices", draw)
     asset = sample_asset("Microsoft Visual Studio Code")
