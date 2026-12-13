@@ -200,7 +200,7 @@ class SettingsWindow(QWidget):
         self.dwell_slider.valueChanged.connect(self._dwell_changed)
 
         self.size_group, size_row = self._radios({k: SIZE_LABELS[k] for k in C.SIZES})
-        self.size_group.idClicked.connect(lambda i: self.ctl.update(size=C.SIZES[i]))
+        self.size_group.idClicked.connect(lambda i: self.ctl.update(for_style=self._editing_style, size=C.SIZES[i]))
 
         self.fps_group, fps_row = self._radios({str(f): f"{f} fps" for f in C.FPS_CHOICES})
         self.fps_group.idClicked.connect(lambda i: self.ctl.update(fps=C.FPS_CHOICES[i]))
@@ -269,17 +269,23 @@ class SettingsWindow(QWidget):
         grid.setContentsMargins(18, 12, 18, 12)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(9)
+        self.style_heading = QLabel()
+        self.style_heading.setObjectName("section")
+        general = QLabel("全局设置")
+        general.setObjectName("section")
+        grid.addWidget(self.style_heading, 0, 0, 1, 2)
+        grid.addWidget(general, 0, 3, 1, 2)
         for i, (label, field) in enumerate((
             ("效果强度", self._pair(self.fx_slider, self.fx_label)),
             ("停留时间", self._pair(self.dwell_slider, self.dwell_label)),
             ("展示大小", size_row), ("帧率", fps_row),
         )):
             col = (i%2)*3
-            grid.addWidget(QLabel(label), i//2, col)
-            grid.addWidget(field, i//2, col+1)
+            grid.addWidget(QLabel(label), 1 + i//2, col)
+            grid.addWidget(field, 1 + i//2, col+1)
             grid.setColumnStretch(col+1, 1)
         grid.setColumnMinimumWidth(2, 14)
-        grid.addWidget(self.autostart_box, 2, 0, 1, 5)
+        grid.addWidget(self.autostart_box, 3, 3, 1, 2)
         lay.addWidget(controls)
         lay.addStretch()
         for button in panel.findChildren(QPushButton):
@@ -331,7 +337,7 @@ class SettingsWindow(QWidget):
     # ------------------------------------------------------------ events
     def _fx_changed(self, v: int) -> None:
         self.fx_label.setText(f"{v}%")
-        self.ctl.update(fx=v)
+        self.ctl.update(for_style=self._editing_style, fx=v)
 
     def _dwell_changed(self, v: int) -> None:
         self.dwell_label.setText(f"{v / 10:.1f} 秒")
@@ -345,48 +351,58 @@ class SettingsWindow(QWidget):
             QMessageBox.warning(self, "Vitrine", f"开机自启设置失败：{ex}")
         self.sync_autostart()
 
+    def _sync_display(self, style: str) -> None:
+        self._editing_style = style
+        self.style_heading.setText(f"{STYLE_LABELS[style]} · 独立设置")
+        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}")
+        fx, size = self.ctl.cfg.display_for(style)
+        self.fx_slider.blockSignals(True)
+        self.fx_slider.setValue(fx)
+        self.fx_slider.blockSignals(False)
+        self.fx_label.setText(f"{fx}%")
+        self.size_group.button(C.SIZES.index(size)).setChecked(True)
+        if self.preview is not None:
+            self.preview.set_fx(fx / 100)
+            if self.preview.preview_size != size or self.preview.geo is None:
+                self.preview.set_size(size)
+
     def play_preview(self) -> None:
-        if self.preview is None:
-            return
-        cfg = self.ctl.cfg
-        style = self.ctl.pick_style(after=getattr(self, "_last_preview", ""))
+        if self.preview is not None:
+            self._play(self.ctl.pick_style(after=getattr(self, "_last_preview", "")))
+
+    def _play(self, style: str) -> None:
         self._last_preview = style
+        self._sync_display(style)
         try:
-            self.preview.play(style, cfg.fx / 100, cfg.fps)
+            self.preview.play(style, self.preview.fx, self.ctl.cfg.fps)
         except Exception:
             log.exception("preview failed")
             self.disable_preview()
-            return
-        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}")
 
     def sync(self, cfg: C.Config) -> None:
         old, self._last_cfg = self._last_cfg, cfg
         self.gallery.sync(cfg)
-        widgets = (self.fx_slider, self.dwell_slider)
-        for w in widgets:
-            w.blockSignals(True)
-        self.fx_slider.setValue(cfg.fx)
-        self.fx_label.setText(f"{cfg.fx}%")
+        self.dwell_slider.blockSignals(True)
         self.dwell_slider.setValue(cfg.dwell_ms // 100)
+        self.dwell_slider.blockSignals(False)
         self.dwell_label.setText(f"{cfg.dwell_ms / 1000:.1f} 秒")
-        self.size_group.button(C.SIZES.index(cfg.size)).setChecked(True)
         self.fps_group.button(C.FPS_CHOICES.index(cfg.fps)).setChecked(True)
-        for w in widgets:
-            w.blockSignals(False)
-        if self.preview is not None:
-            self.preview.set_fx(cfg.fx / 100)
-            if old.fps != cfg.fps:
-                self.preview.timer.setInterval(max(1, round(1000 / cfg.fps)))
-            if old.size != cfg.size or self.preview.geo is None:
-                self.preview.set_size(cfg.size)
-        changed = old.style != cfg.style
-        invalid = cfg.style == "random" and getattr(self, "_last_preview", "") not in cfg.random_pool
-        if not self.preview or not self.isVisible():
-            self.preview_title.setText(f"预览 · {STYLE_LABELS[cfg.style]}")
-        elif changed or invalid or (not self.preview.playing and
-                                    (old.size != cfg.size or old.fx != cfg.fx)):
-            self.play_preview()
         self.preview_button.setText("换一个" if cfg.style == "random" and len(cfg.random_pool) > 1 else "重新预览")
+        if self.preview is not None and old.fps != cfg.fps:
+            self.preview.timer.setInterval(max(1, round(1000 / cfg.fps)))
+
+        style = cfg.style
+        if style == "random":
+            style = getattr(self, "_last_preview", "")
+            if style not in cfg.random_pool:
+                style = cfg.random_pool[0]
+        visible = self.preview is not None and self.isVisible()
+        if visible and (old.style != cfg.style or style != getattr(self, "_last_preview", "")):
+            self.play_preview()
+        elif visible and not self.preview.playing and old.display_for(style) != cfg.display_for(style):
+            self._play(style)
+        else:
+            self._sync_display(style)
 
     def sync_autostart(self) -> None:
         self.autostart_box.blockSignals(True)

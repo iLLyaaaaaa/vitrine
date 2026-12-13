@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ class Config:
     size: str = "medium"        # small / medium / large
     fps: int = 60               # 30 / 60
     random_pool: tuple[str, ...] = STYLES
+    style_fx: dict[str, int] = field(default_factory=dict)
+    style_sizes: dict[str, str] = field(default_factory=dict)
+
+    def display_for(self, style: str) -> tuple[int, str]:
+        return self.style_fx.get(style, self.fx), self.style_sizes.get(style, self.size)
 
     def validated(self) -> "Config":
         d = Config()
@@ -73,7 +78,19 @@ class Config:
         # Accept JSON arrays and normalise them to a stable, unique tuple.
         raw = self.random_pool if isinstance(self.random_pool, (list, tuple)) else ()
         pool = tuple(key for key in STYLES if key in raw) or STYLES
-        return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps, random_pool=pool)
+        # Missing or invalid entries inherit the original global settings.
+        strengths = {}
+        if isinstance(self.style_fx, dict):
+            for key, value in self.style_fx.items():
+                if key in STYLES:
+                    try:
+                        strengths[key] = max(0, min(100, round(float(value))))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+        sizes = self.style_sizes if isinstance(self.style_sizes, dict) else {}
+        sizes = {k: v for k, v in sizes.items() if k in STYLES and v in SIZES}
+        return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps,
+                      random_pool=pool, style_fx=strengths, style_sizes=sizes)
 
     def with_(self, **changes) -> "Config":
         return replace(self, **changes).validated()

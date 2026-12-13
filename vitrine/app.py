@@ -36,7 +36,7 @@ class AppController(QObject):
         super().__init__()
         self.saved = cfg.validated()          # what goes into config.json
         self.overrides = dict(overrides or {})  # this run only (command line)
-        self.cfg = self.saved.with_(**self.overrides)   # what is in effect
+        self.cfg = self._effective(self.saved, self.overrides)   # what is in effect
         self.hover = hover
         self.stage = stage
         self.box = box
@@ -62,11 +62,29 @@ class AppController(QObject):
             self.stage.warm(self.cfg.random_pool)
 
     # ------------------------------------------------------------ settings
-    def update(self, **changes) -> None:
+    @staticmethod
+    def _effective(saved: C.Config, overrides: dict) -> C.Config:
+        # CLI flags temporarily mask all styles for just the specified field.
+        flags = overrides.copy()
+        if "fx" in flags:
+            flags["style_fx"] = {}
+        if "size" in flags:
+            flags["style_sizes"] = {}
+        return saved.with_(**flags)
+
+    def update(self, *, for_style: str | None = None, **changes) -> None:
+        edited = set(changes)
+        if for_style is not None:
+            if for_style not in C.STYLES or edited - {"fx", "size"}:
+                raise ValueError("Only fx and size can be edited for a concrete style")
+            if "fx" in changes:
+                changes["style_fx"] = {**self.saved.style_fx, for_style: changes.pop("fx")}
+            if "size" in changes:
+                changes["style_sizes"] = {**self.saved.style_sizes, for_style: changes.pop("size")}
         saved = self.saved.with_(**changes)
-        dropped = [k for k in changes if k in self.overrides]
-        overrides = {k: v for k, v in self.overrides.items() if k not in changes}
-        new = saved.with_(**overrides)
+        dropped = [k for k in edited if k in self.overrides]
+        overrides = {k: v for k, v in self.overrides.items() if k not in edited}
+        new = self._effective(saved, overrides)
         if saved == self.saved and new == self.cfg and not dropped:
             return
         if dropped:
@@ -85,7 +103,9 @@ class AppController(QObject):
         cfg = self.cfg
         self.hover.logic.set_dwell_ms(cfg.dwell_ms)
         if self.stage is not None:
-            self.stage.set_fx(cfg.fx / 100)
+            active = getattr(self.stage, "timeline", None) is not None
+            target = self.last_style if active or cfg.style == "random" else cfg.style
+            self.stage.set_fx(cfg.display_for(target)[0] / 100)
             self.stage.set_fps(cfg.fps)
             if cfg.style == "random":
                 if old is None or old.style != "random" or old.random_pool != cfg.random_pool:
@@ -130,9 +150,11 @@ class AppController(QObject):
     def on_show(self, ev: Show) -> None:
         r = ev.item.rect
         mon = self.monitor_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
-        geo = stage_geometry(r, mon.work, self.cfg.size)
+        self.last_style = self.pick_style(after=self.last_style)
+        fx, size = self.cfg.display_for(self.last_style)
+        geo = stage_geometry(r, mon.work, size)
         if self.stage is not None:
-            self.last_style = self.pick_style(after=self.last_style)
+            self.stage.set_fx(fx / 100)
             self.stage.set_style(self.last_style)
             note = self.stage.show(ev.item, geo)
         elif self.box is not None:

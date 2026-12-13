@@ -46,7 +46,12 @@ def test_controls_update_settings(ctl):
     w.dwell_slider.setValue(12)
     w.size_group.button(0).click()
     w.fps_group.button(0).click()
-    assert ctl.cfg == C.Config(style="holo", fx=30, dwell_ms=1200, size="small", fps=30)
+    assert ctl.cfg == C.Config(style="holo", style_fx={"holo": 30}, dwell_ms=1200,
+                               style_sizes={"holo": "small"}, fps=30)
+    w.gallery.buttons["gem"].click()
+    assert w.fx_slider.value() == 100 and w.size_group.checkedId() == 1
+    w.gallery.buttons["holo"].click()
+    assert w.fx_slider.value() == 30 and w.size_group.checkedId() == 0
     assert ctl.stage.style == "holo" and ctl.stage.fx == pytest.approx(0.3)
     assert w.fx_label.text() == "30%" and w.dwell_label.text() == "1.2 秒"
     w.autostart_box.setChecked(True)
@@ -172,6 +177,16 @@ def test_gallery_preview_respects_pool_and_stops_on_close(ctl):
         ctl.update(size="large", fps=30, fx=65)
         assert pv.geo.u > old_size and pv.timer.interval() == 33
         assert pv.timeline is timeline and pv.style == first and pv.fx == 0.65
+        pv.stop()
+        w.fx_slider.setValue(45)
+        assert pv.playing and pv.style == first and pv.fx == 0.45
+        w.size_group.button(0).click()
+        assert pv.preview_size == "small"
+        w.preview_button.click()
+        assert pv.style == "card" and pv.fx == 0.65 and pv.preview_size == "large"
+        w.preview_button.click()
+        assert pv.style == first and pv.fx == 0.45 and pv.preview_size == "small"
+        assert w.fx_slider.value() == 45 and w.size_group.checkedId() == 0
         w.close()
         assert not pv.playing and not pv.timer.isActive() and not w.gallery.editing
     finally:
