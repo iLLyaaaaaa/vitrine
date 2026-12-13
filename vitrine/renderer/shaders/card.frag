@@ -96,14 +96,17 @@ void main() {
     float light = 0.28 + 0.62 * diff;
     vec3 irid = hue(u * 0.8 + vv * 0.6 + nv * 2.0 + u_yaw * 0.5) * u_irid * tf.a;
     float tmean = (tf.r + tf.g + tf.b) / 3.0;
-    vec3 front = tf.rgb * light + tf.rgb * 0.06 + F * E * 0.8 + spec * 1.8 + irid * (0.5 + 0.5 * tmean);
+    vec3 front = tf.rgb * (light + 0.06) + tf.a * (F * E * 0.8 + spec * 1.8)
+               + irid * (0.5 + 0.5 * tmean);
     vec3 back = tb.rgb * light + F * E * 0.8 + spec * 1.8;
     vec3 side = u_gold * E * (0.5 + 0.5 * F) + u_gold * 0.25 * diff + spec * 3.0;
     vec3 c = front * wf + back * wb + side * ws;
     if (u_sweep > -9.0) {
         float s = p.x * 0.6 + p.y * 0.8;
         float band = exp(-sq((s - u_sweep) / 0.13)) * 0.7 + exp(-sq((s - u_sweep - 0.28) / 0.04)) * 0.6;
-        c += band * u_sweep_gain * (wf + wb);
+        c += band * u_sweep_gain * (wf * tf.a + wb);
     }
-    frag = vec4(lin2srgb(tonemap(c)), 1.0);
+    // Keep the icon and the ink out of the filmic curve as well as the foil.
+    vec3 printColour = tf.rgb * (0.94 + 0.06*diff);
+    frag = vec4(lin2srgb(mix(tonemap(c), printColour, wf*(1.0-tf.a))), 1.0);
 }

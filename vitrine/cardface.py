@@ -4,8 +4,7 @@ Front: purple radial background with soft rays, gold frame with a thin inner
 line, a warm glow behind the item's icon, the icon, a gold ribbon with the
 item's desktop name on a dark plate (large, two lines when long, then
 elided in the middle keeping the extension), "SSR".
-Back: one fixed pattern (dark violet, diamond grid, gold frame, rings and an
-eight-point star), made once.
+Back: dark violet diamond grid, gilt inlays and a compass rose, made once.
 
 Both are CARD_W x CARD_H RGBA uint8, sRGB. The card is opaque, so the alpha
 channel carries something else: how much rainbow foil may show there (255 =
@@ -151,6 +150,62 @@ def _ribbon_poly(inset: float):
                       QPointF(x0, y1), QPointF(x0 + n, ym)])
 
 
+def _ornaments(p, *, back: bool) -> None:
+    """Gilt inlays, with the compass rose reserved for the card back."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QPen, QPolygonF
+
+    def polygon(*points):
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+
+    p.save()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(89, 38, 37), 6))
+    p.drawRoundedRect(QRectF(13, 13, CARD_W-26, CARD_H-26), 48, 48)
+    p.setPen(QPen(QColor(255, 242, 168), 4))
+    p.drawRoundedRect(QRectF(19, 19, CARD_W-38, CARD_H-38), 45, 45)
+    for sx in (-1, 1):
+        p.save()
+        p.translate(CARD_W/2, 0)
+        p.scale(sx, 1)
+        p.setBrush(QColor(51, 20, 84))
+        p.setPen(QPen(QColor(255, 201, 98), 5))
+        polygon((234, 228), (258, 344), (234, 460), (210, 344))
+        p.setBrush(QColor(133, 224, 255))
+        polygon((234, 311), (246, 344), (234, 377), (222, 344))
+        p.restore()
+
+    p.translate(CARD_W/2, CARD_H/2 if back else 105)
+    if back:
+        for i in range(24):
+            p.rotate(15)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(250, 197, 106) if i%3 == 0 else QColor(155, 111, 193))
+            polygon((-6, 178), (0, 228 if i%3 == 0 else 194), (6, 178), (0, 171))
+        p.setPen(QPen(QColor(234, 181, 88), 4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        polygon((0, 309), (177, 0), (0, -309), (-177, 0))
+        for _ in range(2):
+            p.rotate(180)
+            p.setBrush(QColor(95, 50, 149))
+            polygon((0, 246), (19, 281), (0, 316), (-19, 281))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(Qt.PenStyle.NoPen)
+        for _ in range(4):
+            p.rotate(90)
+            p.setBrush(QColor(255, 240, 172))
+            polygon((0, 0), (0, -125), (22, -23))
+            p.setBrush(QColor(110, 215, 255))
+            polygon((0, 0), (51, -51), (21, -9))
+    else:
+        p.setPen(QPen(QColor(255, 218, 132), 4))
+        p.drawLine(0, 0, 201, 0)
+        for x, size in ((27, 11), (84, 17), (151, 28)):
+            p.setBrush(QColor(255, 222, 128))
+            polygon((x-size*0.50, 0), (x, -size), (x+size*0.50, 0), (x, size))
+    p.restore()
+
+
 def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     """Card front for an icon (straight RGBA, any square size) and its name."""
     from PySide6.QtCore import QPointF, QRectF, Qt
@@ -168,6 +223,7 @@ def make_front(icon_rgba: np.ndarray, name: str) -> np.ndarray:
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.setPen(QPen(QColor(255, 235, 170), 4))
     p.drawRoundedRect(QRectF(42, 42, CARD_W - 85, CARD_H - 85), 40, 40)
+    _ornaments(p, back=False)
     # warm glow behind the icon
     p.setPen(Qt.PenStyle.NoPen)
     cx, cy = CARD_W / 2, ICON_TOP + ICON_PX / 2
@@ -243,7 +299,7 @@ def make_back() -> np.ndarray:
     yy /= CARD_H
     xx /= CARD_W
     r = np.sqrt((xx - 0.5) ** 2 + ((yy - 0.5) * 1.3) ** 2)
-    bg = np.array([0.10, 0.08, 0.32], np.float32) + np.array([0.25, 0.15, 0.5], np.float32) * np.exp(-r * r / 0.08)[..., None]
+    bg = np.array([0.10, 0.08, 0.32], np.float32) + np.array([0.12, 0.065, 0.31], np.float32) * np.exp(-r * r / 0.08)[..., None]
     diam = (np.abs(((xx * 14) % 1) - 0.5) + np.abs(((yy * 20) % 1) - 0.5)) < 0.12
     bg = bg + diam[..., None] * 0.06
     img = _to_qimage((np.clip(bg, 0, 1) * 255).astype(np.uint8))
@@ -277,6 +333,7 @@ def make_back() -> np.ndarray:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(_gold_brush(0, CARD_H))
     p.drawPath(gold)
+    _ornaments(p, back=True)
     p.end()
     out = _from_qimage(img)
     out[..., 3] = 255

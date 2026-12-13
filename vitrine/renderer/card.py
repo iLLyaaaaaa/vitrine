@@ -74,7 +74,7 @@ class CardRenderer:
         p.setUniformValue("u_res", float(big), float(big))
         for name, val in (("u_vw", C.VW), ("u_camd", CAMD), ("u_yaw", yaw), ("u_tilt", tilt),
                           ("u_zoom", max(zoom, 1e-3)), ("u_ht", C.HALF_THICKNESS),
-                          ("u_rc", C.CORNER_RADIUS), ("u_e", C.EDGE_ROUND), ("u_irid", C.IRID_GAIN),
+                          ("u_rc", C.CORNER_RADIUS), ("u_e", C.EDGE_ROUND), ("u_irid", C.IRID_GAIN * sweep_gain),
                           ("u_sweep", -10.0 if sweep is None else sweep), ("u_sweep_gain", sweep_gain)):
             p.setUniformValue1f(name, float(val))
         p.setUniformValue("u_half", float(C.HALF_W), float(C.HALF_H))

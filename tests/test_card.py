@@ -96,6 +96,15 @@ def test_early_retract_turns_face_down_card_away_smoothly():
     assert tl.done(0.2 + p_then * C.T_RET + 0.01)
 
 
+def test_exit_before_flip_never_opens_the_wings():
+    tl = CardTimeline()
+    tl.start(0.0)
+    tl.retract(C.T_BURST - 0.04)
+    f = tl.frame(C.T_FLIPPED + 0.1)
+    assert f.phase == "ret"
+    assert not f.flipped and f.burst is None and not f.rating
+
+
 def test_effect_strength_scales_particles():
     tl = CardTimeline()
     tl.start(0.0)
@@ -216,6 +225,28 @@ def test_flash_stays_around_the_card(scene):
     assert lum[r < 40].mean() > 0.9                        # white at the card
     far = r > 150
     assert (lum[far] > 0.8).mean() < 0.01 and lum[far].mean() < 0.5
+
+
+def test_card_print_stays_clear_during_sweep_and_confetti(scene):
+    icon = np.full((128, 128, 4), (20, 113, 210, 255), np.uint8)
+    asset = I.process_icon(I.icon_from_rgba(icon), "Microsoft Visual Studio Code")
+    scene.set_icon(asset)
+    try:
+        for t in (1.73, 1.85, 2.2):
+            low = render(scene, t, 0.0).astype(int)
+            high = render(scene, t, 1.0).astype(int)
+            tl = CardTimeline()
+            tl.start(0.0)
+            x, y = (round(c) for c in gem_center(tl.frame(t), GEO))
+            icon_core = np.s_[y-20:y+3, x-12:x+12, :3]
+            name = np.s_[y+36:y+55, x-26:x+26, :3]
+            assert np.ptp(high[name]) > 120
+            assert np.abs(high[name]-low[name]).max() <= 2
+            assert np.abs(high[icon_core]-low[icon_core]).max() <= 2
+            assert np.abs(high[icon_core].mean(axis=(0, 1)) - [20, 113, 210]).max() < 6
+        assert scene._prev_layer is None
+    finally:
+        scene.set_icon(sample_asset())
 
 
 def test_effect_strength_changes_the_picture(scene):

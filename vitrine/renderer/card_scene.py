@@ -62,7 +62,7 @@ class CardScene(StageScene):
             prev = None
         spot = self.tracker.update(prev, frame.tau, frame.k, fx, f)
         self.glint = None
-        if spot is not None:
+        if spot is not None and not frame.flipped:
             x, y, size, inten = spot
             self.glint = Star(left + x, top + y, size, (1.0, 1.0, 1.0), inten, True)
 
@@ -71,8 +71,8 @@ class CardScene(StageScene):
 
         back = [place(s) for s in frame.back_stars]
         front = [place(s) for s in frame.front_stars]
-        rating_glow = [Star(geo.obj[0] + r.x * f, gy + r.y * f, 3 * f, (1.0, 0.9, 0.6), r.glow, True)
-                       for r in frame.rating if r.glow > 0.01]
+        rating_glow = [Star(geo.obj[0] + r.x * f, gy + r.y * f, 3 * f, (1.0, 0.9, 0.6), r.glow * fx, True)
+                       for r in frame.rating if r.glow * fx > 0.01]
         front += rating_glow
         if self.glint:
             front.append(self.glint)
@@ -93,6 +93,7 @@ class CardScene(StageScene):
         p.setUniformValue1f("u_ring_y", float(geo.ring_y))
         p.setUniformValue1f("u_backdrop", float(k * 1.3 * fx * backdrop))
         tau = frame.tau
+        p.setUniformValue1f("u_reveal", float(tau - C.T_BURST) if frame.flipped else -1.0)
         if not frame.flipped:
             q = frame.charge
             p.setUniformValue("u_ray_col", *[float(c) for c in C.PURPLE])
@@ -136,12 +137,14 @@ class CardScene(StageScene):
 
         # -- flash, shockwave, confetti, glint
         g.glViewport(0, 0, W, H)
+        mask = (tex, left, H - top - L, L) if frame.flipped else None
         if front or frame.burst is not None:
             self._glow_blend()
             p = self.fx_front
             p.bind()
             self._common(p, geo, fx)
             p.setUniformValue("u_gem", float(gx), float(gy))
+            self._set_mask(p, mask, W, H)
             p.setUniformValue1f("u_burst", -1.0 if frame.burst is None else float(frame.burst))
             p.setUniformValue1f("u_burst_k", float(k * fx))
             self._stars(p, front)
@@ -150,7 +153,7 @@ class CardScene(StageScene):
         self.S.release()
 
         if fx > 0:
-            self._bloom(W, H, f, fx)
+            self._bloom(W, H, f, fx, mask, on_print=0.0)
 
         # -- rating stars on top
         if frame.rating:
@@ -171,7 +174,9 @@ class CardScene(StageScene):
         img = self._finish_image(W, H)
         if measure:
             self.last_gpu_ms = self.timer.end()
-        self._prev_layer = G.qimage_to_rgba(self.card.layer_image()) if frame.k > 0.6 and fx > 0 else None
+        # Only the back needs a tracked glint. The revealed face is protected.
+        self._prev_layer = (G.qimage_to_rgba(self.card.layer_image())
+                            if not frame.flipped and frame.k > 0.6 and fx > 0 else None)
         return img
 
     def close(self) -> None:

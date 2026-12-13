@@ -220,7 +220,9 @@ class CardTimeline:
         scale = C.POP_SCALE0 + (1 - C.POP_SCALE0) * s
         fade = min(1.0, p * 4) if phase == "pop" else 1.0
         charge = 0.0 if tau < C.T_RISE else min(1.0, (tau - C.T_RISE) / C.T_CHARGE)
-        flipped = tau >= C.T_FLIPPED
+        # An exit during charging must not trigger the golden reveal.
+        reveal_time = (self.t_ret - self.t_pop) if self.t_ret is not None else tau
+        flipped = reveal_time >= C.T_FLIPPED
         burst = tau - C.T_BURST
         burst = burst if burst >= 0 and phase != "ret" else None
         sweep = None

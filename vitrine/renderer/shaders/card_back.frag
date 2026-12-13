@@ -25,7 +25,32 @@ uniform vec3  u_circ_col;
 uniform vec4  u_shadow;     // cx, cy, rx, ry (px)
 uniform float u_shadow_k;
 
+uniform float u_reveal;     // elapsed time since the flip, negative while charging
 out vec4 frag;
+
+// Art Deco fan of tapered gold feathers, opening in sequence from the card.
+vec3 wings(vec2 p, float t) {
+    p.x = abs(p.x);
+    if (p.x < 30.0 || p.x > 168.0 || abs(p.y) > 96.0) return vec3(0.0);
+    vec3 light = vec3(0.0);
+    for (int i = 0; i < 5; ++i) {
+        float j = float(i);
+        float openWing = smoothstep(0.04*j,0.36+0.04*j,t);
+        float lengthPx = (116.0-11.0*j)*openWing;
+        float x = (p.x-41.0)/max(1.0,lengthPx);
+        if (x < 0.0 || x > 1.0) continue;
+        float y = p.y - (j*8.0-12.0) + (59.0-18.0*j)*x + 9.0*x*(1.0-x)
+                + 2.6*x*sin(2.1*t-0.38*j);
+        float span = 7.0*min(1.0,3.0*(1.0-x))*(0.42+0.58*x);
+        float d = abs(y)-span;
+        float rim = exp(-sq(d/1.1));
+        float core = smoothstep(-1.0,1.0,-d);
+        float glint = exp(-sq((x-fract(t*0.37)*1.6+0.3)/0.12));
+        light += openWing * (vec3(1.0,0.68,0.22)*(0.87*rim+0.22*core)
+               + vec3(1.0,0.94,0.66)*core*(0.60*glint+0.32*exp(-sq(y/1.55))));
+    }
+    return light;
+}
 
 void main() {
     vec2 P = pix();
@@ -40,7 +65,8 @@ void main() {
     float pat = pow(sq(cos(a * u_ray_n.x + u_ray_tau * 0.8)), 6.0) +
                 0.7 * pow(sq(cos(a * u_ray_n.y - u_ray_tau * 1.1)), 10.0);
     float g = pat * exp(-r / u_ray_reach) * smooth01(25.0, 60.0, r) * u_ray_amp + exp(-sq(r / 70.0)) * 0.3;
-    vec3 rays = g * u_ray_k * u_ray_col;
+    vec3 rays = g * u_ray_k * u_ray_col * (u_reveal < 0.0 ? 0.85 : 0.58);
+    if (u_reveal >= 0.0) rays += wings(dr/f,u_reveal) * u_ray_k;
 
     vec2 e = (P - vec2(u_obj.x, u_ring_y)) / u_circ_r;
     float rho = length(e);

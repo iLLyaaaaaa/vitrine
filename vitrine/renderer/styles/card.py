@@ -10,8 +10,8 @@ CARD_HALF_PX = LAYER_PX / (2 * VW) * HALF_H   # card half height on screen at sc
 POP_SCALE0 = 24 / CARD_HALF_PX               # on the icon the card is as tall as the icon (48 proto px)
 
 GOLD = (1.0, 0.76, 0.33)  # side colour, linear
-IRID_GAIN = 0.22          # rainbow foil strength (prototype)
-IRID_ON_ICON = 0.35       # share of the foil kept over the icon and the name (S5: keep them readable)
+IRID_GAIN = 0.095         # subtle foil on the frame and field
+IRID_ON_ICON = 0.0        # preserve the printed icon
 
 # timeline, s (prototype: rise 0.45, charge 0.6, flip 0.4)
 T_RISE, T_CHARGE, T_FLIP = 0.45, 0.6, 0.4
