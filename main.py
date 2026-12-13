@@ -8,7 +8,7 @@ the log in %APPDATA%\\Vitrine\\logs\\vitrine.log.
     .venv\\Scripts\\python main.py                 # run with the saved settings
     .venv\\Scripts\\python main.py --settings      # ... and open the settings window
     .venv\\Scripts\\python main.py --quit          # end the running Vitrine
-    .venv\\Scripts\\python main.py --style holo --fx 50   # override settings (saved once you change any setting)
+    .venv\\Scripts\\python main.py --style holo --fx 50   # override settings for this run only (never saved)
     .venv\\Scripts\\python main.py --debug         # the S1 debug box instead of the 3D stage
 
 Only one Vitrine runs at a time: starting it again opens the settings of the
@@ -116,8 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = C.load()
     overrides = {k: v for k, v in (("style", args.style), ("fx", args.fx), ("dwell_ms", args.dwell),
                                    ("size", args.size), ("fps", args.fps)) if v is not None}
-    cfg = cfg.with_(**overrides)
-    log.info("settings %s from %s%s", cfg, C.config_path(), f" (command line: {overrides})" if overrides else "")
+    saved, cfg = cfg, cfg.with_(**overrides)     # overrides are for this run only
+    log.info("settings %s from %s%s", cfg, C.config_path(),
+             f" (command line, this run only: {overrides})" if overrides else "")
     try:
         if autostart.refresh():
             log.info("autostart pointed at another copy: now %s", autostart.command())
@@ -138,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         box = DebugBox()
 
     hover = HoverController(dwell_ms=cfg.dwell_ms)
-    ctl = AppController(cfg, hover, stage=stage, box=box)
+    ctl = AppController(saved, hover, stage=stage, box=box, overrides=overrides)
     settings = SettingsWindow(ctl, stage)
     tray = Tray(ctl)
     tray.settings_requested.connect(settings.open)

@@ -259,7 +259,8 @@ class SettingsWindow(QWidget):
         if self.preview is None:
             return
         cfg = self.ctl.cfg
-        style = self.ctl.pick_style()
+        style = self.ctl.pick_style(after=getattr(self, "_last_preview", ""))
+        self._last_preview = style
         self.preview.play(style, cfg.fx / 100, cfg.fps)
         self.preview_button.setText(f"预览（{STYLE_LABELS[style]}）" if cfg.style == "random" else "预览")
 

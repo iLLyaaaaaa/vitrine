@@ -159,3 +159,63 @@ def test_pause_stops_polling_and_hides(setup):
     ctl.set_paused(False)
     assert hover.timer.isActive()
     assert len(stage.shown) == shows    # the controller does not show by itself
+
+
+def test_random_never_repeats_the_last_pick(setup):
+    env, hover, stage, ctl, _ = setup
+    ctl.update(style="random")
+    for _ in range(60):
+        hover_once(ctl)
+    seen = [s for s, _ in stage.shown]
+    assert all(a != b for a, b in zip(seen, seen[1:]))
+    assert set(seen) == set(C.STYLES)
+
+
+def test_random_avoids_the_style_shown_before_switching(setup):
+    env, hover, stage, ctl, _ = setup
+    hover_once(ctl)                       # gem
+    ctl.update(style="random")
+    hover_once(ctl)
+    assert stage.shown[-1][0] != "gem"
+
+
+def make_ctl(tmp_path, saved, overrides):
+    from vitrine.hover import HoverController
+    hover = HoverController(env=Env())
+    stage = FakeStage()
+    ctl = AppController(saved, hover, stage=stage, save_path=tmp_path / "config.json",
+                        rng=random.Random(3), monitor_at=lambda x, y: MON, overrides=overrides)
+    return hover, stage, ctl
+
+
+def test_command_line_overrides_are_not_saved(tmp_path):
+    saved = C.Config(style="card", fx=80)
+    C.save(saved, tmp_path / "config.json")
+    hover, stage, ctl = make_ctl(tmp_path, saved, {"fx": 50, "style": "holo"})
+    try:
+        assert ctl.cfg.fx == 50 and ctl.cfg.style == "holo"
+        assert stage.fx == pytest.approx(0.50)
+        ctl.update(dwell_ms=1000)          # changing something else saves only that
+        ctl.save_now()
+        assert C.load(tmp_path / "config.json") == C.Config(style="card", fx=80, dwell_ms=1000)
+        assert ctl.cfg.fx == 50 and ctl.cfg.style == "holo"   # still in effect this run
+        ctl.close()                        # nothing pending sneaks the overrides in at exit
+        assert C.load(tmp_path / "config.json") == C.Config(style="card", fx=80, dwell_ms=1000)
+    finally:
+        hover.stop()
+
+
+def test_setting_an_overridden_value_by_hand_drops_the_override(tmp_path):
+    hover, stage, ctl = make_ctl(tmp_path, C.Config(fx=80), {"fx": 50, "size": "large"})
+    try:
+        ctl.update(fx=50)                  # same as the override: still saved as a choice
+        ctl.save_now()
+        assert C.load(tmp_path / "config.json").fx == 50
+        assert "fx" not in ctl.overrides
+        ctl.update(fx=30)
+        ctl.save_now()
+        assert ctl.cfg.fx == 30 and stage.fx == pytest.approx(0.30)
+        assert C.load(tmp_path / "config.json") == C.Config(fx=30)    # size override not saved
+        assert ctl.cfg.size == "large"
+    finally:
+        hover.stop()

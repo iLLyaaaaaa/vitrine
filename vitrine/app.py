@@ -3,6 +3,10 @@
 Every change goes through `AppController.update(...)`: it takes effect right
 away (fx and frame rate even on a stage that is showing; style, size and
 dwell from the next hover) and is saved to config.json a moment later.
+Command-line overrides (--fx 50 ...) live only for this run: they are never
+written to config.json, not even when another setting is changed and saved;
+changing an overridden setting by hand drops its override.
+Random never picks the style it picked last time.
 Pause stops the hover poll altogether, so a paused Vitrine does nothing.
 """
 from __future__ import annotations
@@ -27,9 +31,12 @@ class AppController(QObject):
     paused_changed = Signal(bool)
 
     def __init__(self, cfg: C.Config, hover, stage=None, box=None, save_path=None,
-                 rng: random.Random | None = None, monitor_at=desktop.monitor_at) -> None:
+                 rng: random.Random | None = None, monitor_at=desktop.monitor_at,
+                 overrides: dict | None = None) -> None:
         super().__init__()
-        self.cfg = cfg.validated()
+        self.saved = cfg.validated()          # what goes into config.json
+        self.overrides = dict(overrides or {})  # this run only (command line)
+        self.cfg = self.saved.with_(**self.overrides)   # what is in effect
         self.hover = hover
         self.stage = stage
         self.box = box
@@ -49,15 +56,23 @@ class AppController(QObject):
 
     # ------------------------------------------------------------ settings
     def update(self, **changes) -> None:
-        new = self.cfg.with_(**changes)
-        if new == self.cfg:
+        saved = self.saved.with_(**changes)
+        dropped = [k for k in changes if k in self.overrides]
+        overrides = {k: v for k, v in self.overrides.items() if k not in changes}
+        new = saved.with_(**overrides)
+        if saved == self.saved and new == self.cfg and not dropped:
             return
-        old, self.cfg = self.cfg, new
-        self._apply(old)
-        log.info("settings: %s", ", ".join(f"{k} {getattr(old, k)} -> {getattr(new, k)}"
-                                           for k in changes if getattr(old, k) != getattr(new, k)))
-        self._save_timer.start()
-        self.changed.emit(new)
+        if dropped:
+            log.info("command-line override of %s replaced by the setting", ", ".join(dropped))
+        old, self.cfg, self.overrides = self.cfg, new, overrides
+        if saved != self.saved:
+            self.saved = saved
+            self._save_timer.start()
+        if new != old:
+            self._apply(old)
+            log.info("settings: %s", ", ".join(f"{k} {getattr(old, k)} -> {getattr(new, k)}"
+                                               for k in changes if getattr(old, k) != getattr(new, k)))
+            self.changed.emit(new)
 
     def _apply(self, old: C.Config | None) -> None:
         cfg = self.cfg
@@ -75,7 +90,7 @@ class AppController(QObject):
     def save_now(self) -> None:
         self._save_timer.stop()
         try:
-            C.save(self.cfg, self.save_path)
+            C.save(self.saved, self.save_path)
         except OSError:
             log.exception("could not save settings")
 
@@ -91,9 +106,10 @@ class AppController(QObject):
         log.info("paused" if paused else "resumed")
         self.paused_changed.emit(paused)
 
-    def pick_style(self) -> str:
+    def pick_style(self, after: str = "") -> str:
+        """The style to show; in random mode never `after` (the last pick)."""
         if self.cfg.style == "random":
-            return self.rng.choice(C.STYLES)
+            return self.rng.choice([s for s in C.STYLES if s != after])
         return self.cfg.style
 
     # ------------------------------------------------------------ hover
@@ -102,7 +118,7 @@ class AppController(QObject):
         mon = self.monitor_at((r.left + r.right) // 2, (r.top + r.bottom) // 2)
         geo = stage_geometry(r, mon.work, self.cfg.size)
         if self.stage is not None:
-            self.last_style = self.pick_style()
+            self.last_style = self.pick_style(after=self.last_style)
             self.stage.set_style(self.last_style)
             note = self.stage.show(ev.item, geo)
         elif self.box is not None:
