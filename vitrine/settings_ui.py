@@ -261,7 +261,12 @@ class SettingsWindow(QWidget):
         cfg = self.ctl.cfg
         style = self.ctl.pick_style(after=getattr(self, "_last_preview", ""))
         self._last_preview = style
-        self.preview.play(style, cfg.fx / 100, cfg.fps)
+        try:
+            self.preview.play(style, cfg.fx / 100, cfg.fps)
+        except Exception:
+            log.exception("preview failed")
+            self.disable_preview()
+            return
         self.preview_button.setText(f"预览（{STYLE_LABELS[style]}）" if cfg.style == "random" else "预览")
 
     def sync(self, cfg: C.Config) -> None:
@@ -298,6 +303,15 @@ class SettingsWindow(QWidget):
             self.preview.stop()
         ev.ignore()
         self.hide()
+
+    def disable_preview(self) -> None:
+        """The 3D stage is gone (S8 fallback): no more previews."""
+        if self.preview is not None:
+            self.preview.close_scenes()
+            self.preview.hide()
+            self.preview = None
+        self.preview_button.setEnabled(False)
+        self.preview_button.setToolTip("3D 渲染不可用（调试模式或 GL 初始化失败）")
 
     def shutdown(self) -> None:
         if self.preview is not None:

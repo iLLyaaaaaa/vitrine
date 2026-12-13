@@ -65,3 +65,34 @@ def test_second_start_opens_settings_and_quit_ends_the_first(tmp_path):
 def test_quit_without_a_running_vitrine(tmp_path):
     r = _run(["--quit"], _env(tmp_path))
     assert r.returncode == 0 and "not running" in r.stdout
+
+
+def test_quit_right_after_settings_with_the_gl_notice_open(tmp_path):
+    """S8: the 2D fallback with its notice, settings open, then quit.
+
+    The packaged exe used to hang here with quit() (Qt 6 asks windows to close
+    first and the settings window refuses); main.py now uses exit(0). From the
+    source the hang does not show, so tools/bundle_smoke.py is what catches it."""
+    env = _env(tmp_path)
+    env["VITRINE_SIMULATE_GL_FAILURE"] = "1"
+    first = subprocess.Popen([sys.executable, str(ROOT / "main.py")], env=env, cwd=ROOT,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    lines: list[str] = []
+    reader = threading.Thread(target=lambda: lines.extend(iter(first.stdout.readline, "")), daemon=True)
+    reader.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not any("running:" in s for s in lines):
+            assert first.poll() is None, "".join(lines)
+            assert time.monotonic() < deadline, "".join(lines)
+            time.sleep(0.1)
+        assert _run([], env).returncode == 0
+        assert _run(["--quit"], env).returncode == 0
+        code = first.wait(timeout=15)
+    finally:
+        if first.poll() is None:
+            first.kill()
+    reader.join(2)
+    text = "".join(lines)
+    assert code == 0, text
+    assert "stage: 2D (OpenGL not available)" in text and "quitting" in text

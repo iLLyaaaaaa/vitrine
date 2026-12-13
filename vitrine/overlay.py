@@ -258,6 +258,7 @@ class OverlayWindow(QWidget):
             return
         p = QPainter(self)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)   # a 0.75x render (S8)
         if self._image.devicePixelRatio() != 1.0:
             # rendered at physical size with the screen's DPR set: paint 1:1
             p.fillRect(self.rect(), Qt.GlobalColor.transparent)

@@ -87,6 +87,13 @@ class AppController(QObject):
             else:
                 self.stage.set_style(cfg.style)
 
+    def replace_stage(self, stage) -> None:
+        """Swap in another stage (the 2D one when the GL stage keeps failing)."""
+        if self.stage is not None:
+            self.stage.hide()
+        self.stage = stage
+        self._apply(None)
+
     def save_now(self) -> None:
         self._save_timer.stop()
         try:
