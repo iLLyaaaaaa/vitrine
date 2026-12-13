@@ -53,7 +53,8 @@ class FakeStage:
     def set_fps(self, fps):
         self.fps = fps
 
-    def warm(self):
+    def warm(self, styles=C.STYLES):
+        self.warmed_styles = styles
         self.warmed += 1
 
     def show(self, item, geo):
@@ -219,3 +220,25 @@ def test_setting_an_overridden_value_by_hand_drops_the_override(tmp_path):
         assert ctl.cfg.size == "large"
     finally:
         hover.stop()
+
+
+def test_pool_filters_hovers_and_preheats_only_members(setup):
+    from PySide6.QtCore import QCoreApplication
+    _, _, stage, ctl, _ = setup
+    ctl.update(style="random", random_pool=("holo", "card"))
+    QCoreApplication.processEvents()
+    assert stage.warmed_styles == ("card", "holo")
+    for _ in range(10):
+        hover_once(ctl)
+    styles = [key for key, _ in stage.shown]
+    assert set(styles) == {"holo", "card"}
+    assert all(a != b for a, b in zip(styles, styles[1:]))
+    ctl.update(random_pool=("orbit",))
+    QCoreApplication.processEvents()
+    assert stage.warmed_styles == ("orbit",)
+    for _ in range(3):
+        hover_once(ctl)
+        assert stage.shown[-1][0] == "orbit"
+    ctl.update(style="magic")
+    hover_once(ctl)
+    assert stage.shown[-1][0] == "magic"

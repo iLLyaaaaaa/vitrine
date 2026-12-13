@@ -50,6 +50,7 @@ class Config:
     dwell_ms: int = 600         # 300-1500, steps of 100
     size: str = "medium"        # small / medium / large
     fps: int = 60               # 30 / 60
+    random_pool: tuple[str, ...] = STYLES
 
     def validated(self) -> "Config":
         d = Config()
@@ -69,7 +70,10 @@ class Config:
             dwell = max(DWELL_MIN, min(DWELL_MAX, dwell))
         except (TypeError, ValueError):
             dwell = d.dwell_ms
-        return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps)
+        # Accept JSON arrays and normalise them to a stable, unique tuple.
+        raw = self.random_pool if isinstance(self.random_pool, (list, tuple)) else ()
+        pool = tuple(key for key in STYLES if key in raw) or STYLES
+        return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps, random_pool=pool)
 
     def with_(self, **changes) -> "Config":
         return replace(self, **changes).validated()

@@ -43,3 +43,14 @@ def test_vitrine_home(monkeypatch, tmp_path):
     monkeypatch.setenv("VITRINE_HOME", str(tmp_path))
     assert C.config_path() == tmp_path / "config.json"
     assert C.log_dir() == tmp_path / "logs"
+
+
+def test_pool_migration_and_roundtrip(tmp_path):
+    assert C.Config.from_dict({"style": "random"}).random_pool == C.STYLES
+    for value in (None, "gem", [], ["unknown", "random"], 2, {}):
+        assert C.Config.from_dict({"random_pool": value}).random_pool == C.STYLES
+    cfg = C.Config.from_dict({"random_pool": ["holo", "card", "card", {}, "missing"]})
+    assert cfg.random_pool == ("card", "holo")
+    path = tmp_path / "settings.json"
+    C.save(cfg, path)
+    assert C.load(path) == cfg

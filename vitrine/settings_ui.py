@@ -10,15 +10,16 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
                                QMessageBox, QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 
 from . import autostart as A
 from . import brand, icons
 from . import config as C
 from .desktop import Rect
-from .overlay import ICON_OF_RECT, ICON_TOP_PAD, OBJ_ABOVE_ICON, STAGE_DOWN, STAGE_HALF_W, STAGE_UP, stage_geometry
+from .overlay import ICON_OF_RECT, ICON_TOP_PAD, OBJ_ABOVE_ICON, SIZE_SCALE, STAGE_DOWN, STAGE_HALF_W, STAGE_UP, stage_geometry
 from .tray import STYLE_LABELS
+from .style_gallery import StyleGallery
 
 log = logging.getLogger(__name__)
 
@@ -27,9 +28,38 @@ PREVIEW_SIZE = (340, 310)       # logical px
 PREVIEW_HOLD_S = 5.0            # how long the preview shows before it retracts (holo glitch at 3.6 s)
 
 
-def preview_geometry(w: int, h: int):
+THEME = """
+QWidget#panel { background: #f5f6fb; }
+QWidget#controls { background: white; border: 1px solid #dedfec; border-radius: 14px; }
+QLabel, QPushButton, QCheckBox, QRadioButton {
+    font: 14px "Microsoft YaHei UI"; color: #232741;
+}
+QLabel#brand { font: 700 23px "Segoe UI"; letter-spacing: 0.4px; }
+QLabel#section { font-size: 16px; font-weight: 600; }
+QLabel#muted { color: #606882; font-size: 13px; }
+QLabel#unavailable { background: #202338; color: #cbd1ee; border-radius: 14px; }
+QPushButton { background: white; border: 1px solid #dce0ed; border-radius: 10px; padding: 6px 12px; }
+QPushButton#tile { text-align: left; font-weight: 600; }
+QPushButton#tile:hover { border-color: #a49adf; background: #faf9ff; }
+QPushButton#tile:checked { background: #e9e5ff; color: #4935ad; border: 2px solid #7254dc; padding: 5px 11px; }
+QPushButton#link { color: #533bb1; background: #ece9fc; border-color: transparent; }
+QPushButton#link:hover { background: #e1dcfc; }
+QPushButton#primary { background: #6346cb; color: white; border-color: transparent; }
+QPushButton#primary:hover { background: #5137b3; }
+QPushButton#primary:disabled { background: #82869a; }
+QPushButton:focus { border-color: #4935ad; }
+QSlider::groove:horizontal { background: #e3e4ef; height: 5px; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #7459df; border-radius: 2px; }
+QSlider::handle:horizontal { background: #684bd5; border: 2px solid white; width: 14px; margin: -6px 0; border-radius: 8px; }
+QSlider { min-height: 24px; }
+QRadioButton, QCheckBox { spacing: 6px; }
+"""
+
+
+def preview_geometry(w: int, h: int, size: str = "medium"):
     """A stage that fits a w x h (physical px) box, popping from an icon near its bottom."""
     u = min(w / (2 * STAGE_HALF_W), h / (STAGE_UP + STAGE_DOWN))
+    u *= SIZE_SCALE[size] / max(SIZE_SCALE.values())
     ocx, ocy = w / 2, STAGE_UP * u + (h - (STAGE_UP + STAGE_DOWN) * u) / 2
     icy = ocy + OBJ_ABOVE_ICON * u
     item_h = u / ICON_OF_RECT
@@ -50,6 +80,7 @@ class PreviewView(QWidget):
         self._icon = brand.draw_icon(128)
         self.timeline = None
         self.style = ""
+        self.preview_size = "medium"
         self.image: QImage | None = None
         self.geo = None
         self._t0 = 0.0
@@ -69,14 +100,12 @@ class PreviewView(QWidget):
         return self._asset
 
     def play(self, style: str, fx: float, fps: int) -> None:
-        from .stage import make_style, prepare_show, scene_geometry
+        from .stage import make_style, prepare_show
         if style not in self._scenes:
             self._scenes[style] = make_style(style, self.stage.glw)
         scene, tl_cls = self._scenes[style]
         timeline = prepare_show(style, scene, tl_cls, self.asset())
-        dpr = self.devicePixelRatioF() or 1.0
-        self.geo = preview_geometry(round(self.width() * dpr), round(self.height() * dpr))
-        self.scene_geo = scene_geometry(self.geo)
+        self.set_size(self.preview_size)
         self.style, self.fx = style, fx
         self.timeline = timeline
         self._t0 = time.monotonic()
@@ -90,6 +119,14 @@ class PreviewView(QWidget):
         self.timer.stop()
         self.timeline = None
         self.image = None
+        self.update()
+
+    def set_size(self, size: str) -> None:
+        from .stage import scene_geometry
+        self.preview_size = size
+        dpr = self.devicePixelRatioF() or 1.0
+        self.geo = preview_geometry(round(self.width() * dpr), round(self.height() * dpr), size)
+        self.scene_geo = scene_geometry(self.geo)
         self.update()
 
     def set_fx(self, fx: float) -> None:
@@ -124,7 +161,10 @@ class PreviewView(QWidget):
         g = QRadialGradient(r.center(), max(r.width(), r.height()) * 0.75)
         g.setColorAt(0, QColor(46, 52, 78))
         g.setColorAt(1, QColor(16, 18, 30))
-        p.fillRect(r, g)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(g)
+        p.drawRoundedRect(r, 15, 15)
         dpr = self.devicePixelRatioF() or 1.0
         if self.image is None:
             geo = self.geo or preview_geometry(round(self.width() * dpr), round(self.height() * dpr))
@@ -151,55 +191,107 @@ class SettingsWindow(QWidget):
         self.setWindowTitle("Vitrine 设置")
         self.setWindowIcon(brand.app_icon())
 
-        form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        self.style_box = QComboBox()
-        for key in C.STYLE_CHOICES:
-            self.style_box.addItem(STYLE_LABELS[key], key)
-        self.style_box.currentIndexChanged.connect(
-            lambda i: self.ctl.update(style=self.style_box.itemData(i)))
-        form.addRow("风格", self.style_box)
-
+        self._last_cfg = controller.cfg
+        self.gallery = StyleGallery(controller, self.play_preview)
         self.fx_slider, self.fx_label = self._slider(0, 100, 5)
         self.fx_slider.valueChanged.connect(self._fx_changed)
-        form.addRow("效果强度", self._pair(self.fx_slider, self.fx_label))
 
         self.dwell_slider, self.dwell_label = self._slider(C.DWELL_MIN // 100, C.DWELL_MAX // 100, 1)
         self.dwell_slider.valueChanged.connect(self._dwell_changed)
-        form.addRow("停留时间", self._pair(self.dwell_slider, self.dwell_label))
 
         self.size_group, size_row = self._radios({k: SIZE_LABELS[k] for k in C.SIZES})
         self.size_group.idClicked.connect(lambda i: self.ctl.update(size=C.SIZES[i]))
-        form.addRow("大小", size_row)
 
         self.fps_group, fps_row = self._radios({str(f): f"{f} fps" for f in C.FPS_CHOICES})
         self.fps_group.idClicked.connect(lambda i: self.ctl.update(fps=C.FPS_CHOICES[i]))
-        form.addRow("帧率", fps_row)
 
         self.autostart_box = QCheckBox("登录 Windows 后自动运行")
         self.autostart_box.toggled.connect(self._autostart_toggled)
-        form.addRow("开机自启", self.autostart_box)
 
         self.preview = PreviewView(stage) if stage is not None else None
-        self.preview_button = QPushButton("预览")
+        self.preview_button = QPushButton("重新预览")
+        self.preview_button.setObjectName("primary")
         self.preview_button.clicked.connect(self.play_preview)
+        self.preview_title = QLabel()
+        self.preview_title.setObjectName("section")
+        self.unavailable = QLabel("当前模式不支持 3D 预览")
+        self.unavailable.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.unavailable.setObjectName("unavailable")
+        self.unavailable.setFixedSize(*PREVIEW_SIZE)
+        self.unavailable.setVisible(self.preview is None)
         if self.preview is None:
             self.preview_button.setEnabled(False)
-            self.preview_button.setToolTip("3D 渲染不可用（调试模式或 GL 初始化失败）")
 
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
+        self.setObjectName("settings")
+        self.setStyleSheet(THEME)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        outer.addWidget(scroll)
+        panel = QWidget()
+        panel.setObjectName("panel")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(24, 18, 24, 18)
+        lay.setSpacing(14)
+        header = QHBoxLayout()
+        mark = QLabel()
+        mark.setPixmap(brand.app_icon().pixmap(32, 32))
+        header.addWidget(mark)
+        title = QLabel("Vitrine")
+        title.setObjectName("brand")
+        header.addWidget(title)
+        header.addStretch()
+        self.note = QLabel("设置自动保存")
+        self.note.setObjectName("muted")
+        header.addWidget(self.note)
+        lay.addLayout(header)
+        row = QHBoxLayout()
+        row.setSpacing(24)
+        row.addWidget(self.gallery, 1)
+        preview_col = QVBoxLayout()
+        preview_col.setSpacing(10)
+        tools = QHBoxLayout()
+        tools.addWidget(self.preview_title)
+        tools.addStretch()
+        tools.addWidget(self.preview_button)
+        preview_col.addLayout(tools)
         if self.preview is not None:
-            lay.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
-        lay.addWidget(self.preview_button)
-        self.note = QLabel("改动立即生效，并自动保存。")
-        self.note.setStyleSheet("color: gray")
-        lay.addWidget(self.note)
+            preview_col.addWidget(self.preview)
+        preview_col.addWidget(self.unavailable)
+        row.addLayout(preview_col)
+        lay.addLayout(row)
 
+        controls = QWidget()
+        controls.setObjectName("controls")
+        grid = QGridLayout(controls)
+        grid.setContentsMargins(18, 12, 18, 12)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(9)
+        for i, (label, field) in enumerate((
+            ("效果强度", self._pair(self.fx_slider, self.fx_label)),
+            ("停留时间", self._pair(self.dwell_slider, self.dwell_label)),
+            ("展示大小", size_row), ("帧率", fps_row),
+        )):
+            col = (i%2)*3
+            grid.addWidget(QLabel(label), i//2, col)
+            grid.addWidget(field, i//2, col+1)
+            grid.setColumnStretch(col+1, 1)
+        grid.setColumnMinimumWidth(2, 14)
+        grid.addWidget(self.autostart_box, 2, 0, 1, 5)
+        lay.addWidget(controls)
+        lay.addStretch()
+        for button in panel.findChildren(QPushButton):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+        scroll.setWidget(panel)
         controller.changed.connect(self.sync)
         self.sync(controller.cfg)
         self.sync_autostart()
+        # Keep all controls reachable on small or high-scaling displays.
+        area = self.screen().availableGeometry()
+        self.resize(min(panel.sizeHint().width()+20, area.width()-32),
+                    min(panel.sizeHint().height()+8, area.height()-64))
 
     # ------------------------------------------------------------ building
     @staticmethod
@@ -240,8 +332,6 @@ class SettingsWindow(QWidget):
     def _fx_changed(self, v: int) -> None:
         self.fx_label.setText(f"{v}%")
         self.ctl.update(fx=v)
-        if self.preview is not None:
-            self.preview.set_fx(v / 100)
 
     def _dwell_changed(self, v: int) -> None:
         self.dwell_label.setText(f"{v / 10:.1f} 秒")
@@ -267,13 +357,14 @@ class SettingsWindow(QWidget):
             log.exception("preview failed")
             self.disable_preview()
             return
-        self.preview_button.setText(f"预览（{STYLE_LABELS[style]}）" if cfg.style == "random" else "预览")
+        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}")
 
     def sync(self, cfg: C.Config) -> None:
-        widgets = (self.style_box, self.fx_slider, self.dwell_slider)
+        old, self._last_cfg = self._last_cfg, cfg
+        self.gallery.sync(cfg)
+        widgets = (self.fx_slider, self.dwell_slider)
         for w in widgets:
             w.blockSignals(True)
-        self.style_box.setCurrentIndex(C.STYLE_CHOICES.index(cfg.style))
         self.fx_slider.setValue(cfg.fx)
         self.fx_label.setText(f"{cfg.fx}%")
         self.dwell_slider.setValue(cfg.dwell_ms // 100)
@@ -284,6 +375,18 @@ class SettingsWindow(QWidget):
             w.blockSignals(False)
         if self.preview is not None:
             self.preview.set_fx(cfg.fx / 100)
+            if old.fps != cfg.fps:
+                self.preview.timer.setInterval(max(1, round(1000 / cfg.fps)))
+            if old.size != cfg.size or self.preview.geo is None:
+                self.preview.set_size(cfg.size)
+        changed = old.style != cfg.style
+        invalid = cfg.style == "random" and getattr(self, "_last_preview", "") not in cfg.random_pool
+        if not self.preview or not self.isVisible():
+            self.preview_title.setText(f"预览 · {STYLE_LABELS[cfg.style]}")
+        elif changed or invalid or (not self.preview.playing and
+                                    (old.size != cfg.size or old.fx != cfg.fx)):
+            self.play_preview()
+        self.preview_button.setText("换一个" if cfg.style == "random" and len(cfg.random_pool) > 1 else "重新预览")
 
     def sync_autostart(self) -> None:
         self.autostart_box.blockSignals(True)
@@ -297,10 +400,13 @@ class SettingsWindow(QWidget):
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.raise_()
         self.activateWindow()
+        self.play_preview()
 
     def closeEvent(self, ev) -> None:      # closing only hides; Vitrine keeps running
         if self.preview is not None:
             self.preview.stop()
+        if self.gallery.editing:
+            self.gallery.toggle_edit()
         ev.ignore()
         self.hide()
 
@@ -311,7 +417,7 @@ class SettingsWindow(QWidget):
             self.preview.hide()
             self.preview = None
         self.preview_button.setEnabled(False)
-        self.preview_button.setToolTip("3D 渲染不可用（调试模式或 GL 初始化失败）")
+        self.unavailable.show()
 
     def shutdown(self) -> None:
         if self.preview is not None:

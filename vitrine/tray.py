@@ -62,6 +62,7 @@ class Tray(QObject):
 
     def _sync(self, cfg: C.Config) -> None:
         self.style_actions[cfg.style].setChecked(True)
+        self.style_actions["random"].setText(f"每次随机（{len(cfg.random_pool)} 种）")
         paused = self.ctl.paused
         self.pause_action.setText("继续" if paused else "暂停")
         self.icon.setIcon(self._icons[1 if paused else 0])

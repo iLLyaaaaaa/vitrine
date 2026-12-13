@@ -41,7 +41,7 @@ def test_controls_update_settings(ctl):
     from vitrine.settings_ui import SettingsWindow
     auto = FakeAutostart()
     w = SettingsWindow(ctl, None, autostart_mod=auto)
-    w.style_box.setCurrentIndex(C.STYLE_CHOICES.index("holo"))
+    w.gallery.buttons["holo"].click()
     w.fx_slider.setValue(30)
     w.dwell_slider.setValue(12)
     w.size_group.button(0).click()
@@ -73,8 +73,8 @@ def test_window_follows_tray_changes(ctl):
     tray = Tray(ctl)
     tray.style_actions["random"].trigger()
     assert ctl.cfg.style == "random"
-    assert w.style_box.currentData() == "random"
-    w.style_box.setCurrentIndex(C.STYLE_CHOICES.index("card"))
+    assert w.gallery.buttons["random"].isChecked()
+    w.gallery.buttons["card"].click()
     assert tray.style_actions["card"].isChecked()
     tray.pause_action.trigger()
     assert ctl.paused and tray.pause_action.text() == "继续" and "已暂停" in tray.icon.toolTip()
@@ -118,3 +118,62 @@ def test_preview_plays_once_with_real_gl(ctl, style, monkeypatch):
     assert not pv.timer.isActive()            # idle: no timer
     w.shutdown()
     GLStage.glw.close()
+
+
+def test_pool_editor_keeps_fixed_style_and_saves(ctl):
+    from vitrine.settings_ui import SettingsWindow
+    from vitrine.tray import Tray
+    tray = Tray(ctl)
+    w = SettingsWindow(ctl, None, autostart_mod=FakeAutostart())
+    gallery = w.gallery
+    gallery.edit.click()
+    for key in C.STYLES:
+        if key != "orbit":
+            gallery.buttons[key].click()
+    gallery.buttons["orbit"].click()
+    assert gallery.buttons["orbit"].isChecked()
+    assert ctl.cfg.random_pool == ("orbit",)
+    assert ctl.cfg.style == "gem"
+    assert "1 种" in tray.style_actions["random"].text()
+    gallery.edit.click()
+    gallery.buttons["random"].click()
+    assert tray.style_actions["random"].isChecked()
+    ctl.save_now()
+    assert C.load(ctl.save_path) == ctl.cfg
+    gallery.edit.click()
+    gallery.buttons["random"].click()
+    assert ctl.cfg.random_pool == C.STYLES
+    assert not w.preview_button.isEnabled()
+    w.shutdown()
+
+
+def test_gallery_preview_respects_pool_and_stops_on_close(ctl):
+    from PySide6.QtCore import Qt
+    from vitrine.settings_ui import SettingsWindow
+    from vitrine.renderer.gl import OffscreenGL
+    gl = OffscreenGL(16, 16, 0)
+    from types import SimpleNamespace
+    w = SettingsWindow(ctl, SimpleNamespace(glw=gl), autostart_mod=FakeAutostart())
+    w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    try:
+        w.show()
+        ctl.update(random_pool=("gem", "orbit"))
+        w.gallery.buttons["random"].click()
+        pv = w.preview
+        first = pv.style
+        assert pv.playing and first in ctl.cfg.random_pool
+        w.preview_button.click()
+        assert pv.style != first and pv.style in ctl.cfg.random_pool
+        w.gallery.edit.click()
+        w.gallery.buttons[pv.style].click()
+        assert pv.style == first and ctl.cfg.random_pool == (first,)
+        w.gallery.buttons["card"].click()
+        old_size, timeline = pv.geo.u, pv.timeline
+        ctl.update(size="large", fps=30, fx=65)
+        assert pv.geo.u > old_size and pv.timer.interval() == 33
+        assert pv.timeline is timeline and pv.style == first and pv.fx == 0.65
+        w.close()
+        assert not pv.playing and not pv.timer.isActive() and not w.gallery.editing
+    finally:
+        w.shutdown()
+        gl.close()

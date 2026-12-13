@@ -6,7 +6,7 @@ dwell from the next hover) and is saved to config.json a moment later.
 Command-line overrides (--fx 50 ...) live only for this run: they are never
 written to config.json, not even when another setting is changed and saved;
 changing an overridden setting by hand drops its override.
-Random never picks the style it picked last time.
+Random avoids consecutive repeats whenever the pool allows it.
 Pause stops the hover poll altogether, so a paused Vitrine does nothing.
 """
 from __future__ import annotations
@@ -52,7 +52,14 @@ class AppController(QObject):
         hover.shown.connect(self.on_show)
         hover.hidden.connect(self.on_hide)
         hover.skipped.connect(self.on_skip)
+        self._warm_timer = QTimer(self)
+        self._warm_timer.setSingleShot(True)
+        self._warm_timer.timeout.connect(self._warm_pool)
         self._apply(None)
+
+    def _warm_pool(self) -> None:
+        if self.stage is not None and self.cfg.style == "random":
+            self.stage.warm(self.cfg.random_pool)
 
     # ------------------------------------------------------------ settings
     def update(self, **changes) -> None:
@@ -81,9 +88,8 @@ class AppController(QObject):
             self.stage.set_fx(cfg.fx / 100)
             self.stage.set_fps(cfg.fps)
             if cfg.style == "random":
-                if old is None or old.style != "random":
-                    # build all scenes now, so a random pick never stalls a hover
-                    QTimer.singleShot(0, self.stage.warm)
+                if old is None or old.style != "random" or old.random_pool != cfg.random_pool:
+                    self._warm_timer.start(0)
             else:
                 self.stage.set_style(cfg.style)
 
@@ -114,9 +120,10 @@ class AppController(QObject):
         self.paused_changed.emit(paused)
 
     def pick_style(self, after: str = "") -> str:
-        """The style to show; in random mode never `after` (the last pick)."""
+        """Choose from the pool, skipping the last pick when possible."""
         if self.cfg.style == "random":
-            return self.rng.choice([s for s in C.STYLES if s != after])
+            pool = self.cfg.random_pool
+            return self.rng.choice([s for s in pool if s != after] or pool)
         return self.cfg.style
 
     # ------------------------------------------------------------ hover
@@ -147,6 +154,7 @@ class AppController(QObject):
         log.info("skip  %s%s", ev.reason, "  [" + ev.detail + "]" if ev.detail else "")
 
     def close(self) -> None:
+        self._warm_timer.stop()
         if self._save_timer.isActive():
             self.save_now()
         self.hover.stop()

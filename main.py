@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
             if os.environ.get("VITRINE_SIMULATE_GL_FAILURE"):    # bundle check / trying the fallback
                 from vitrine.renderer.gl import GLInitError
                 raise GLInitError("simulated (VITRINE_SIMULATE_GL_FAILURE)")
-            first = cfg.style if cfg.style != "random" else "gem"
+            first = cfg.style if cfg.style != "random" else cfg.random_pool[0]
             stage = GemStage(library, fx=cfg.fx / 100, fps=cfg.fps, style=first)
             log.info("stage ready: %s", stage.glw.info())
         except Exception as ex:
