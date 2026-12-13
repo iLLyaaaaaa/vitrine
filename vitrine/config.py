@@ -20,7 +20,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-STYLES = ("gem", "prism", "orbit", "card", "holo")
+STYLES = ("gem", "prism", "orbit", "magic", "card", "holo")
 STYLE_CHOICES = STYLES + ("random",)
 SIZES = ("small", "medium", "large")
 FPS_CHOICES = (30, 60)
@@ -45,7 +45,7 @@ def log_dir() -> Path:
 
 @dataclass(frozen=True)
 class Config:
-    style: str = "gem"          # gem / prism / orbit / card / holo / random
+    style: str = "gem"          # gem / prism / orbit / magic / card / holo / random
     fx: int = 100               # effect strength, 0-100 %
     dwell_ms: int = 600         # 300-1500, steps of 100
     size: str = "medium"        # small / medium / large

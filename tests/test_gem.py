@@ -298,6 +298,57 @@ def test_orbit_moves_without_covering_the_label(scene, scale):
         sc.close()
 
 
+def test_magic_retracts_from_current_pose():
+    from vitrine.renderer.magic_scene import MagicTimeline
+    tl = MagicTimeline()
+    tl.start(0)
+    before = tl.frame(0.25)
+    tl.retract(0.25)
+    after = tl.frame(0.25)
+    assert (after.s, after.scale, after.yaw, after.k) == pytest.approx(
+        (before.s, before.scale, before.yaw, before.k))
+    assert tl.frame(0.32).k < after.k
+    assert tl.done(0.45)
+
+
+@pytest.mark.parametrize("scale", [0.7, 1.0])
+def test_magic_circle_lights_in_layers_behind_print(scene, scale):
+    import dataclasses
+    from vitrine.stage import make_style
+    from vitrine.renderer.gl import qimage_to_rgba
+    img = np.full((128, 128, 4), 255, np.uint8)
+    asset = I.process_icon(I.icon_from_rgba(img), "报告.txt")
+    sc, timeline = make_style("magic", scene.glw)
+    w, h = round(400*scale), round(370*scale)
+    geo = SceneGeometry(w, h, scale, (w/2, h/2+40*scale), (w/2, h/2),
+                        h/2+80*scale, (0, 0, w, h))
+    tl = timeline()
+    tl.start(0.0)
+    try:
+        sc.set_icon(dataclasses.replace(asset, generic=True, category="document"))
+
+        def shot(t, fx):
+            return qimage_to_rgba(sc.render(tl.frame(t, fx), geo, fx,
+                                            backdrop=backdrop_for_luminance(1.0))).astype(int)
+
+        y, x = np.ogrid[:h, :w]
+        x, y = (x-w/2)/scale, (y-h/2)/scale
+        face = np.hypot(x,y) < 28
+        arch = (np.hypot(x,y+15) > 96) & (y < -90)
+        floor = (y > 90) & (y < 120) & (abs(x) < 110)
+        early, full, off = shot(0.37, 1), shot(1.2, 1), shot(1.2, 0)
+        assert early[floor, 3].mean() > 12
+        assert full[arch, 3].mean() > early[arch, 3].mean() + 12
+        assert np.abs(full[arch] - shot(2.0, 1)[arch]).mean() > 5
+        assert np.array_equal(off[face], full[face])
+        assert np.ptp(full[face, :3]) > 100
+        assert off[arch, 3].max() == 0
+        assert (full[..., :3].max(axis=2) <= full[..., 3] + 1).all()
+        assert max(full[[0, -1], :, 3].max(), full[:, [0, -1], 3].max()) <= 3
+    finally:
+        sc.close()
+
+
 def test_output_is_valid_premultiplied(scene):
     for t in (0.1, 0.3, 1.0, 2.3):
         img = render(scene, t)
