@@ -349,6 +349,64 @@ def test_magic_circle_lights_in_layers_behind_print(scene, scale):
         sc.close()
 
 
+def test_crystal_retracts_without_jumping():
+    from vitrine.renderer.crystal_scene import CrystalTimeline
+    tl = CrystalTimeline()
+    tl.start(0.0)
+    for t in np.arange(0.0, 8.0, 0.1):
+        assert abs(tl.frame(t).yaw) <= 0.32
+    tl.start(10.0)
+    before = tl.frame(10.08)
+    tl.retract(10.08)
+    after = tl.frame(10.08)
+    assert (after.s, after.fade, after.scale, after.k) == pytest.approx(
+        (before.s, before.fade, before.scale, before.k))
+    assert tl.frame(10.11).fade < before.fade
+    assert tl.done(10.2)
+
+
+@pytest.mark.parametrize("scale, paper", [(0.7, 30), (1.0, 240)])
+def test_crystal_glass_surrounds_the_print(scene, scale, paper):
+    import dataclasses
+    from vitrine.stage import make_style
+    from vitrine.renderer.gl import qimage_to_rgba
+    img = np.full((128, 128, 4), paper, np.uint8)
+    img[..., 3] = 255
+    asset = I.process_icon(I.icon_from_rgba(img), "报告.txt")
+    sc, timeline = make_style("crystal", scene.glw)
+    w, h = round(400*scale), round(370*scale)
+    geo = SceneGeometry(w, h, scale, (w/2, h/2+40*scale), (w/2, h/2),
+                        h/2+80*scale, (0, 0, w, h))
+    tl = timeline()
+    tl.start(0.0)
+    try:
+        sc.set_icon(dataclasses.replace(asset, generic=True, category="document"))
+
+        def shot(t, fx):
+            image = sc.render(tl.frame(t, fx), geo, fx, backdrop=backdrop_for_luminance(paper/255))
+            return qimage_to_rgba(image).astype(int)
+
+        y, x = np.ogrid[:h, :w]
+        x, y = (x-w/2)/scale, (y-h/2)/scale
+        r = np.hypot(x, y)
+        face = r < 29
+        rim = (r > 106) & (r < 116) & (y < 70)
+        base = (abs(x) < 49) & (y > 111) & (y < 125)
+        off, half, full = [shot(1.1, f) for f in (0, 0.5, 1)]
+        assert np.array_equal(off[face], full[face])
+        assert np.ptp(full[face, :3]) > 100
+        assert off[rim, 3].max() == 0
+        for t in (0.5, 1.4, 2.8, 4.2, 5.6):
+            assert shot(t, 0)[r > 106, 3].max() == 0
+        assert 0 < half[rim, 3].mean() < full[rim, 3].mean()
+        assert full[base, 3].min() > 240
+        assert np.abs(full[rim, :3] - shot(2.8, 1)[rim, :3]).mean() > 10
+        assert (full[..., :3].max(axis=2) <= full[..., 3] + 1).all()
+        assert max(full[[0, -1], :, 3].max(), full[:, [0, -1], 3].max()) <= 3
+    finally:
+        sc.close()
+
+
 def test_output_is_valid_premultiplied(scene):
     for t in (0.1, 0.3, 1.0, 2.3):
         img = render(scene, t)

@@ -1,8 +1,7 @@
 """The live stage: hover events -> timeline -> scene -> overlay window.
 
-Styles: "magic" (MagicScene + MagicTimeline), "orbit" (OrbitScene + OrbitTimeline), "gem" / "prism" (GemScene + GemTimeline), "card" (S5: CardScene +
-CardTimeline) and "holo" (S6: HoloScene + HoloTimeline). Each style's
-scene is built on first use and kept.
+Each style registered in make_style has a scene and a timeline.
+Scenes are built on first use and kept.
 
 One overlay window, one offscreen GL context. A precise Qt timer drives
 frames while something is on stage and stops when the retract has finished,
@@ -42,6 +41,9 @@ from .renderer.timeline import GemTimeline
 
 def make_style(style: str, glw: OffscreenGL):
     """(scene, timeline class) for a style name."""
+    if style == "crystal":
+        from .renderer.crystal_scene import CrystalScene, CrystalTimeline
+        return CrystalScene(glw), CrystalTimeline
     if style == "magic":
         from .renderer.magic_scene import MagicScene, MagicTimeline
         return MagicScene(glw), MagicTimeline
@@ -242,7 +244,7 @@ class GemStage(QObject):
         delta = self.window.place_physical(geo.window)
         self._last = time.monotonic()
         self.timer.start()
-        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style in ("gem", "prism", "orbit", "magic", "holo") else "")
+        what = ("thumbnail" if asset.thumbnail else "icon") + (" + name on face" if asset.wants_label and self.style in ("gem", "prism", "orbit", "magic", "crystal", "holo") else "")
         low = f", degraded {self.degrader.scale:g}x" + (f" {self.degrader.fps_cap} fps" if self.degrader.fps_cap else "") \
             if self.degrader.level else ""
         return f"{self.style}: {asset.category} {what}, {asset.kind} ({load_ms:.0f} ms), backdrop {self.backdrop:.2f}, window {geo.window.width}x{geo.window.height}, delta {delta}px{low}"

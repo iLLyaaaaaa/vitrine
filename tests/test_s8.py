@@ -286,8 +286,19 @@ def test_bench_reports_memory_and_fps(tmp_path, monkeypatch):
     monkeypatch.setenv("VITRINE_HOME", str(tmp_path))
     hover = HoverController(env=Env())
     st = BenchStage()
-    import random
-    ctl = AppController(C.Config(style="random"), hover, stage=st, rng=random.Random(0),
+
+    # Exercise every style in the short benchmark independently of pool size.
+    class Rotation:
+        def __init__(self):
+            from itertools import cycle
+            self.styles = cycle(C.STYLES)
+
+        def choice(self, options):
+            style = next(self.styles)
+            assert style in options
+            return style
+
+    ctl = AppController(C.Config(style="random"), hover, stage=st, rng=Rotation(),
                         save_path=tmp_path / "c.json",
                         monitor_at=lambda x, y: MON)
     try:
