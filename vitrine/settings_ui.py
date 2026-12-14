@@ -1,15 +1,18 @@
 """Settings window: every control takes effect as soon as it changes.
 
-Style, effect strength, dwell time, size, frame rate, start with Windows,
-and a preview that plays the chosen style once on Vitrine's own icon.
+Style, effect strength, dwell time, size, frame rate, file names, start
+with Windows, and a preview that plays the chosen style once on Vitrine's own
+icon (on a sample document once a file name setting is touched, so the name shows).
 """
 from __future__ import annotations
 
 import logging
 import time
 
+import numpy as np
+
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
                                QMessageBox, QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 
@@ -24,6 +27,33 @@ from .style_gallery import StyleGallery
 log = logging.getLogger(__name__)
 
 SIZE_LABELS = {"small": "小", "medium": "中", "large": "大"}
+NAME_SIZE_LABELS = {"small": "小", "medium": "标准", "large": "大"}
+NAME_PLATE_LABELS = {"auto": "自动", "plate": "始终加底板"}
+SAMPLE_DOC_NAME = "季度报告 终稿.docx"     # long enough to show two lines and eliding
+
+
+def sample_document_rgba(n: int = 256) -> np.ndarray:
+    """A plain document icon (white page, folded corner, a few faint lines), straight RGBA."""
+    img = QImage(n, n, QImage.Format.Format_RGBA8888)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    x0, y0, x1, y1, fold = n * 0.16, n * 0.06, n * 0.84, n * 0.94, n * 0.18
+    page = QPolygonF([QPointF(x0, y0), QPointF(x1 - fold, y0), QPointF(x1, y0 + fold),
+                      QPointF(x1, y1), QPointF(x0, y1)])
+    p.setPen(QPen(QColor(176, 182, 196), n * 0.012))
+    p.setBrush(QColor(250, 251, 253))
+    p.drawPolygon(page)
+    p.setBrush(QColor(222, 226, 236))
+    p.drawPolygon(QPolygonF([QPointF(x1 - fold, y0), QPointF(x1 - fold, y0 + fold), QPointF(x1, y0 + fold)]))
+    p.setPen(QPen(QColor(205, 211, 224), n * 0.012))
+    for k in range(3):
+        y = y1 - n * (0.10 + 0.06 * k)
+        p.drawLine(QPointF(x0 + n * 0.08, y), QPointF(x1 - n * (0.08 + 0.10 * (k == 0)), y))
+    p.end()
+    ptr = img.constBits()
+    raw = np.frombuffer(ptr, np.uint8, img.sizeInBytes()).reshape(n, img.bytesPerLine() // 4, 4)
+    return raw[:, :n].copy()
 PREVIEW_SIZE = (340, 310)       # logical px
 PREVIEW_HOLD_S = 5.0            # how long the preview shows before it retracts (holo glitch at 3.6 s)
 
@@ -77,6 +107,8 @@ class PreviewView(QWidget):
         self.setFixedSize(*PREVIEW_SIZE)
         self._scenes: dict[str, tuple] = {}
         self._asset = None
+        self._doc = None
+        self.sample = "brand"     # "brand": Vitrine's icon; "doc": a named document (file name settings)
         self._icon = brand.draw_icon(128)
         self.timeline = None
         self.style = ""
@@ -95,6 +127,12 @@ class PreviewView(QWidget):
         return self.timeline is not None
 
     def asset(self):
+        if self.sample == "doc":
+            if self._doc is None:
+                doc = icons.process_icon(icons.icon_from_rgba(sample_document_rgba(256)), SAMPLE_DOC_NAME)
+                doc.category, doc.generic = "document", True
+                self._doc = doc
+            return self._doc
         if self._asset is None:
             self._asset = icons.process_icon(icons.icon_from_rgba(brand.icon_rgba(256)), "Vitrine")
         return self._asset
@@ -205,6 +243,14 @@ class SettingsWindow(QWidget):
         self.fps_group, fps_row = self._radios({str(f): f"{f} fps" for f in C.FPS_CHOICES})
         self.fps_group.idClicked.connect(lambda i: self.ctl.update(fps=C.FPS_CHOICES[i]))
 
+        self.name_box = QCheckBox("在图标上显示文件名")
+        self.name_box.toggled.connect(lambda on: self.ctl.update(name_show=on))
+        self.name_size_group, name_size_row = self._radios(NAME_SIZE_LABELS)
+        self.name_size_group.idClicked.connect(lambda i: self.ctl.update(name_size=C.SIZES[i]))
+        self.name_plate_group, name_plate_row = self._radios(NAME_PLATE_LABELS)
+        self.name_plate_group.idClicked.connect(lambda i: self.ctl.update(name_plate=i == 1))
+        self.name_rows = (name_size_row, name_plate_row)
+
         self.autostart_box = QCheckBox("登录 Windows 后自动运行")
         self.autostart_box.toggled.connect(self._autostart_toggled)
 
@@ -286,6 +332,14 @@ class SettingsWindow(QWidget):
             grid.setColumnStretch(col+1, 1)
         grid.setColumnMinimumWidth(2, 14)
         grid.addWidget(self.autostart_box, 3, 3, 1, 2)
+        names = QLabel("文件名 · 全局")
+        names.setObjectName("section")
+        grid.addWidget(names, 4, 0, 1, 2)
+        grid.addWidget(self.name_box, 5, 0, 1, 2)
+        grid.addWidget(QLabel("字号"), 5, 3)
+        grid.addWidget(name_size_row, 5, 4)
+        grid.addWidget(QLabel("可读性"), 6, 0)
+        grid.addWidget(name_plate_row, 6, 1)
         lay.addWidget(controls)
         lay.addStretch()
         for button in panel.findChildren(QPushButton):
@@ -354,7 +408,8 @@ class SettingsWindow(QWidget):
     def _sync_display(self, style: str) -> None:
         self._editing_style = style
         self.style_heading.setText(f"{STYLE_LABELS[style]} · 独立设置")
-        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}")
+        doc = self.preview is not None and self.preview.sample == "doc"
+        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}" + (" · 文件名示例" if doc else ""))
         fx, size = self.ctl.cfg.display_for(style)
         self.fx_slider.blockSignals(True)
         self.fx_slider.setValue(fx)
@@ -387,6 +442,15 @@ class SettingsWindow(QWidget):
         self.dwell_slider.blockSignals(False)
         self.dwell_label.setText(f"{cfg.dwell_ms / 1000:.1f} 秒")
         self.fps_group.button(C.FPS_CHOICES.index(cfg.fps)).setChecked(True)
+        self.name_box.blockSignals(True)
+        self.name_box.setChecked(cfg.name_show)
+        self.name_box.blockSignals(False)
+        self.name_size_group.button(C.SIZES.index(cfg.name_size)).setChecked(True)
+        self.name_plate_group.button(int(cfg.name_plate)).setChecked(True)
+        for row in self.name_rows:
+            row.setEnabled(cfg.name_show)
+        names_changed = (old.name_show, old.name_size, old.name_plate) != \
+                        (cfg.name_show, cfg.name_size, cfg.name_plate)
         self.preview_button.setText("换一个" if cfg.style == "random" and len(cfg.random_pool) > 1 else "重新预览")
         if self.preview is not None and old.fps != cfg.fps:
             self.preview.timer.setInterval(max(1, round(1000 / cfg.fps)))
@@ -397,7 +461,13 @@ class SettingsWindow(QWidget):
             if style not in cfg.random_pool:
                 style = cfg.random_pool[0]
         visible = self.preview is not None and self.isVisible()
-        if visible and (old.style != cfg.style or style != getattr(self, "_last_preview", "")):
+        if visible and names_changed:
+            self.preview.sample = "doc"       # a named document, so the change is visible
+            if old.style != cfg.style:
+                self.play_preview()
+            else:
+                self._play(style)
+        elif visible and (old.style != cfg.style or style != getattr(self, "_last_preview", "")):
             self.play_preview()
         elif visible and not self.preview.playing and old.display_for(style) != cfg.display_for(style):
             self._play(style)
@@ -421,6 +491,7 @@ class SettingsWindow(QWidget):
     def closeEvent(self, ev) -> None:      # closing only hides; Vitrine keeps running
         if self.preview is not None:
             self.preview.stop()
+            self.preview.sample = "brand"
         if self.gallery.editing:
             self.gallery.toggle_edit()
         ev.ignore()

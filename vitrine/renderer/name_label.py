@@ -42,6 +42,23 @@ MIN_PX = 44               # ~16 px on screen at 150 % / medium: smaller is elide
 LINE_GAP = 1.12           # line height / font size
 
 
+@dataclass(frozen=True)
+class NameStyle:
+    """The user's file name settings (config name_*), shared by every style."""
+    show: bool = True     # print the name at all
+    scale: float = 1.0    # font sizes x this (small 0.8 / medium 1 / large 1.25)
+    plate: bool = False   # always put the soft plate under the text
+
+
+STYLE = NameStyle()
+
+
+def set_style(style: NameStyle) -> None:
+    """Applies to labels made from now on (the next hover or preview)."""
+    global STYLE
+    STYLE = style
+
+
 def block_h(lines: int, px: float) -> float:
     """Height the text's ink takes: line spacing between lines, one font size for the last."""
     return px * (LINE_GAP * (lines - 1) + 1.0)
@@ -212,8 +229,13 @@ CENTRE_WORTH = 0.65       # a blank area wins unless the centred name would be t
 
 
 def place_name(name: str, rgba: np.ndarray, width: Callable[[str, int], float],
-               keep_ext: bool = True, size: int = LABEL_TEX) -> tuple[TextBox, Layout] | None:
+               keep_ext: bool = True, size: int = LABEL_TEX,
+               scale: float = 1.0) -> tuple[TextBox, Layout] | None:
     """Where the name goes on this icon and how it is set (see the module doc).
+    `scale` is the user's name size setting: above 1 it only raises the size
+    caps (a name as wide as its room cannot grow, and it is never cut sooner);
+    below 1 the normal result is shrunk, or set at the smaller minimum size
+    when that fits a name the normal size had to elide.
 
     Every maximal blank rectangle of at least BLANK_MIN_SHARE of the shape is
     tried with the actual name (FILL_W of its width, FILL_H of its height
@@ -225,6 +247,24 @@ def place_name(name: str, rgba: np.ndarray, width: Callable[[str, int], float],
     there than in the middle or only fit elided, it goes in the middle of the shape on a plate
     (`centred`).
     """
+    if scale >= 1:      # larger: only the caps rise (never cut sooner; a full-width name stays)
+        return _place(name, rgba, width, keep_ext, size, MIN_PX, max(8, round(MAX_PX * scale)), scale)
+    # smaller: what the normal size prints, shrunk (always fits); when that is
+    # elided, the smaller minimum size may fit the whole name instead
+    normal = _place(name, rgba, width, keep_ext, size, MIN_PX, MAX_PX, 1.0)
+    if normal is None:
+        return None
+    if normal[1].elided:
+        small = _place(name, rgba, width, keep_ext, size, max(8, round(MIN_PX * scale)),
+                       max(8, round(MAX_PX * scale)), scale)
+        if small is not None and not small[1].elided:
+            return small
+    box, lay = normal
+    return box, Layout(lay.lines, max(8, round(lay.px * scale)), lay.elided, lay.kept)
+
+
+def _place(name: str, rgba: np.ndarray, width: Callable[[str, int], float], keep_ext: bool,
+           size: int, min_px: int, max_px: int, scale: float) -> tuple[TextBox, Layout] | None:
     mask = rgba[..., 3] >= 128
     ys, xs = np.nonzero(mask)
     if len(ys) < 16:
@@ -233,8 +273,8 @@ def place_name(name: str, rgba: np.ndarray, width: Callable[[str, int], float],
     cell = size / GRID                                      # label px per grid cell
     sx, sy = (xs.min() + xs.max() + 1) / 2 * size / n, (ys.min() + ys.max() + 1) / 2 * size / n
     half_diag = math.hypot(xs.max() - xs.min(), ys.max() - ys.min()) / 2 * size / n
-    min_w = int(math.ceil(2.2 * MIN_PX / FILL_W / cell))
-    min_h = int(math.ceil(block_h(1, MIN_PX) / TIGHT_H / cell))
+    min_w = int(math.ceil(2.2 * min_px / FILL_W / cell))
+    min_h = int(math.ceil(block_h(1, min_px) / TIGHT_H / cell))
     min_cells = BLANK_MIN_SHARE * mask.sum() / (n / GRID) ** 2
     inner, pattern = icon_maps(rgba)
     big_cells = BLANK_BIG_SHARE * mask.sum() / (n / GRID) ** 2
@@ -247,14 +287,14 @@ def place_name(name: str, rgba: np.ndarray, width: Callable[[str, int], float],
         # comfortable size where there is room; a short area may be filled
         # tighter, but that never pushes the text past MIN_PX
         box = TextBox((x0 + x1) / 2 * cell, (y0 + y1) / 2 * cell, w * FILL_W, h * TIGHT_H,
-                      cap=max(MIN_PX, h * FILL_H))
-        lay = layout_name(name, box, width, keep_ext)
+                      cap=max(min_px, h * FILL_H * scale))
+        lay = layout_name(name, box, width, keep_ext, min_px=min_px, max_px=max_px)
         central = 1.0 - min(1.0, math.hypot(box.cx - sx, box.cy - sy) / max(half_diag, 1.0))
         score = worth(lay) * (0.85 + 0.15 * central)
         if score > best_score:
             best, best_score = (box, lay, x0 * cell, x1 * cell), score
         big = big or area >= big_cells
-    mid = None if big else centred(name, rgba, width, keep_ext, sx, size)
+    mid = None if big else centred(name, rgba, width, keep_ext, sx, size, min_px, max_px, scale)
     if best is None or (mid is not None and (best_score < CENTRE_WORTH * worth(mid[1])
                                              or best[1].elided and not mid[1].elided)):
         return mid
@@ -267,15 +307,16 @@ def place_name(name: str, rgba: np.ndarray, width: Callable[[str, int], float],
 
 
 def centred(name: str, rgba: np.ndarray, width: Callable[[str, int], float], keep_ext: bool,
-            sx: float, size: int = LABEL_TEX) -> tuple[TextBox, Layout] | None:
+            sx: float, size: int = LABEL_TEX, min_px: int = MIN_PX, max_px: int = MAX_PX,
+            scale: float = 1.0) -> tuple[TextBox, Layout] | None:
     """The name in the middle of the shape, on a plate: centred on the shape's
     width, at the height of its body's deepest point (a page's middle, a
     folder's body under the tab), in a normal size up to CENTRE_MAX_PX."""
     base = text_box(rgba[..., 3], size)
-    if base is None or base.max_w < 40 or base.max_h < MIN_PX:
+    if base is None or base.max_w < 40 or base.max_h < min_px:
         return None
-    box = TextBox(sx, base.cy, base.max_w, base.max_h, cap=CENTRE_MAX_PX, plate=True)
-    return box, layout_name(name, box, width, keep_ext)
+    box = TextBox(sx, base.cy, base.max_w, base.max_h, cap=CENTRE_MAX_PX * scale, plate=True)
+    return box, layout_name(name, box, width, keep_ext, min_px=min_px, max_px=max_px)
 
 
 def split_name(name: str, keep_ext: bool) -> tuple[str, str]:
@@ -339,7 +380,7 @@ def two_lines(text: str, fits: Callable[[str], bool], mid_word: bool = False,
 
 
 def layout_name(name: str, box: TextBox, width: Callable[[str, int], float],
-                keep_ext: bool = True, min_px: int = MIN_PX) -> Layout:
+                keep_ext: bool = True, min_px: int = MIN_PX, max_px: int = MAX_PX) -> Layout:
     """Largest font size (MAX_PX .. MIN_PX) at which the name fits in one or
     two lines; failing that, MIN_PX with the middle elided, extension kept.
 
@@ -347,7 +388,7 @@ def layout_name(name: str, box: TextBox, width: Callable[[str, int], float],
     MIN_PX (the card's ribbon uses its own range, capped by `box.cap`).
     """
     name = " ".join(name.split()) or "?"
-    top = int(min(MAX_PX, box.cap, box.max_h / block_h(1, 1)))
+    top = int(min(max_px, box.cap, box.max_h / block_h(1, 1)))
     sizes = range(max(top, min_px), min_px - 1, -2)
 
     ext_len = len(split_name(name, keep_ext)[1])
@@ -419,9 +460,14 @@ def ink_for(rgba: np.ndarray, box: TextBox, lines: int, px: int) -> tuple[tuple[
     return (DARK_INK if mean > BRIGHT_BG else LIGHT_INK), std > BUSY_STD
 
 
-def make_label(name: str, rgba: np.ndarray, keep_ext: bool = True) -> np.ndarray | None:
+def make_label(name: str, rgba: np.ndarray, keep_ext: bool = True,
+               style: NameStyle | None = None) -> np.ndarray | None:
     """Straight-alpha RGBA uint8 (LABEL_TEX square) with the name for this icon,
-    or None when the icon has no room. Needs a QGuiApplication (fonts)."""
+    or None when the icon has no room or names are turned off (`style`, by
+    default the user's settings in STYLE). Needs a QGuiApplication (fonts)."""
+    style = STYLE if style is None else style
+    if not style.show:
+        return None
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
@@ -445,12 +491,12 @@ def make_label(name: str, rgba: np.ndarray, keep_ext: bool = True) -> np.ndarray
             total += adv[c]
         return total * px / REF_PX * 1.03
 
-    placed = place_name(name, rgba, width, keep_ext)
+    placed = place_name(name, rgba, width, keep_ext, scale=style.scale)
     if placed is None:
         return None
     box, lay = placed
     ink, busy = ink_for(rgba, box, len(lay.lines), lay.px)
-    busy = busy or box.plate
+    busy = busy or box.plate or style.plate
     halo = LIGHT_INK if ink == DARK_INK else DARK_INK
     qf, fm = font(lay.px)
     line_h = lay.px * LINE_GAP

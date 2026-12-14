@@ -54,3 +54,15 @@ def test_pool_migration_and_roundtrip(tmp_path):
     path = tmp_path / "settings.json"
     C.save(cfg, path)
     assert C.load(path) == cfg
+
+
+def test_name_settings_default_validate_and_roundtrip(tmp_path):
+    c = C.Config()
+    assert (c.name_show, c.name_size, c.name_plate) == (True, "medium", False)
+    bad = C.Config.from_dict({"name_show": "no", "name_size": "huge", "name_plate": 1})
+    assert (bad.name_show, bad.name_size, bad.name_plate) == (True, "medium", False)
+    cfg = C.Config(name_show=False, name_size="large", name_plate=True)
+    path = tmp_path / "config.json"
+    C.save(cfg, path)
+    assert C.load(path) == cfg
+    assert C.load(tmp_path / "missing.json").name_size == "medium"     # old configs keep names on

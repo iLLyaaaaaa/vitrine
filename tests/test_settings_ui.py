@@ -192,3 +192,42 @@ def test_gallery_preview_respects_pool_and_stops_on_close(ctl):
     finally:
         w.shutdown()
         gl.close()
+
+
+def test_file_name_controls(ctl):
+    from vitrine.renderer import name_label as N
+    from vitrine.settings_ui import SettingsWindow
+    w = SettingsWindow(ctl, None, autostart_mod=FakeAutostart())
+    assert w.name_box.isChecked() and w.name_size_group.checkedId() == 1
+    w.name_size_group.button(2).click()
+    w.name_plate_group.button(1).click()
+    assert (ctl.cfg.name_size, ctl.cfg.name_plate) == ("large", True)
+    assert N.STYLE == N.NameStyle(True, 1.25, True)
+    w.name_box.setChecked(False)
+    assert not ctl.cfg.name_show and not N.STYLE.show
+    assert not any(row.isEnabled() for row in w.name_rows)
+    ctl.update(name_show=True, name_size="medium", name_plate=False)   # e.g. another window
+    assert w.name_box.isChecked() and w.name_plate_group.checkedId() == 0
+    assert all(row.isEnabled() for row in w.name_rows) and N.STYLE == N.NameStyle()
+
+
+def test_name_change_replays_preview_on_a_named_document(ctl, monkeypatch):
+    from vitrine import settings_ui as S
+    w = S.SettingsWindow(ctl, None, autostart_mod=FakeAutostart())
+    played = []
+
+    class Preview:
+        sample, playing, fx, preview_size, geo = "brand", False, 1.0, "medium", object()
+        def play(self, style, fx, fps): played.append((style, self.sample))
+        def set_fx(self, fx): pass
+        def set_size(self, size): pass
+        def stop(self): pass
+
+    w.preview = Preview()
+    monkeypatch.setattr(w, "isVisible", lambda: True)
+    w.name_size_group.button(0).click()
+    assert played == [("gem", "doc")] and "文件名示例" in w.preview_title.text()
+    w.closeEvent(type("Ev", (), {"ignore": lambda self: None})())
+    assert w.preview.sample == "brand"
+    doc = S.sample_document_rgba(64)
+    assert doc.shape == (64, 64, 4) and doc[32, 32, 3] == 255 and doc[2, 2, 3] == 0

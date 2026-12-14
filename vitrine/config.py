@@ -25,6 +25,7 @@ STYLE_CHOICES = STYLES + ("random",)
 SIZES = ("small", "medium", "large")
 FPS_CHOICES = (30, 60)
 DWELL_MIN, DWELL_MAX, DWELL_STEP = 300, 1500, 100
+NAME_SCALES = {"small": 0.8, "medium": 1.0, "large": 1.25}   # file name font size x
 
 
 def home() -> Path:
@@ -53,6 +54,9 @@ class Config:
     random_pool: tuple[str, ...] = STYLES
     style_fx: dict[str, int] = field(default_factory=dict)
     style_sizes: dict[str, str] = field(default_factory=dict)
+    name_show: bool = True      # print file names on the icon / card
+    name_size: str = "medium"   # small / medium / large, see NAME_SCALES
+    name_plate: bool = False    # always a soft plate under the name (else only on busy icons)
 
     def display_for(self, style: str) -> tuple[int, str]:
         return self.style_fx.get(style, self.fx), self.style_sizes.get(style, self.size)
@@ -89,8 +93,12 @@ class Config:
                         continue
         sizes = self.style_sizes if isinstance(self.style_sizes, dict) else {}
         sizes = {k: v for k, v in sizes.items() if k in STYLES and v in SIZES}
+        name_show = self.name_show if isinstance(self.name_show, bool) else d.name_show
+        name_size = self.name_size if self.name_size in NAME_SCALES else d.name_size
+        name_plate = self.name_plate if isinstance(self.name_plate, bool) else d.name_plate
         return Config(style=style, fx=fx, dwell_ms=dwell, size=size, fps=fps,
-                      random_pool=pool, style_fx=strengths, style_sizes=sizes)
+                      random_pool=pool, style_fx=strengths, style_sizes=sizes,
+                      name_show=name_show, name_size=name_size, name_plate=name_plate)
 
     def with_(self, **changes) -> "Config":
         return replace(self, **changes).validated()

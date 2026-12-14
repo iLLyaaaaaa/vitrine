@@ -163,6 +163,26 @@ def test_front_face_and_foil(app):
     assert not np.array_equal(CF.make_front(sample_asset().rgba, "Other")[..., :3], face[..., :3])
 
 
+def test_ribbon_follows_name_settings(app, monkeypatch):
+    from vitrine import cardface as CF
+    from vitrine.renderer import name_label as N
+    x0, y0, x1, y1 = CF.RIBBON
+    ribbon = (slice(y0 + CF.PLATE_INSET + 2, y1 - CF.PLATE_INSET - 2), slice(x0 + 60, x1 - 60))
+
+    def ink(face):
+        lum = face[ribbon][..., :3].astype(np.float32) @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        return (lum > 200).mean()
+
+    monkeypatch.setattr(N, "STYLE", N.NameStyle())
+    shown = ink(CF.make_front(sample_asset().rgba, "Aurora"))
+    N.set_style(N.NameStyle(scale=1.25))
+    large = ink(CF.make_front(sample_asset().rgba, "Aurora"))
+    N.set_style(N.NameStyle(show=False))
+    hidden = ink(CF.make_front(sample_asset().rgba, "Aurora"))
+    assert hidden < 0.002 < shown < large
+    assert CF.fit_name("Aurora", scale=0.8)[1] < CF.fit_name("Aurora")[1]
+
+
 # ------------------------------------------------------------------ GL scene
 @pytest.fixture(scope="module")
 def scene(app):

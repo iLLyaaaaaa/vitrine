@@ -102,6 +102,9 @@ class AppController(QObject):
     def _apply(self, old: C.Config | None) -> None:
         cfg = self.cfg
         self.hover.logic.set_dwell_ms(cfg.dwell_ms)
+        from .renderer import name_label
+        name_label.set_style(name_label.NameStyle(cfg.name_show, C.NAME_SCALES[cfg.name_size],
+                                                  cfg.name_plate))
         if self.stage is not None:
             active = getattr(self.stage, "timeline", None) is not None
             target = self.last_style if active or cfg.style == "random" else cfg.style

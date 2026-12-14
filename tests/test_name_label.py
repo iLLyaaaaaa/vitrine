@@ -332,3 +332,38 @@ def test_make_label_keeps_off_the_pattern(qapp):
     lab = N.make_label("资料.pdf", pdf)
     ys = np.nonzero(lab[..., 3].any(axis=1))[0]
     assert ys.max() < 150 * S                                     # nothing on the band
+
+
+# ------------------------------------------------------------------ user settings
+def test_name_size_setting_scales_the_font():
+    rgba = page()
+    name = "a.md"              # short: never limited by the page's width
+    small = N.place_name(name, rgba, width, scale=0.8)[1].px
+    medium = N.place_name(name, rgba, width)[1].px
+    large = N.place_name(name, rgba, width, scale=1.25)[1].px
+    assert small < medium < large
+
+
+def test_hidden_names_make_no_label_and_forced_plate_covers_more(qapp):
+    rgba = page()
+    assert N.make_label("资料.txt", rgba, style=N.NameStyle(show=False)) is None
+    plain = N.make_label("资料.txt", rgba, style=N.NameStyle())
+    plated = N.make_label("资料.txt", rgba, style=N.NameStyle(plate=True))
+    assert (plated[..., 3] > 100).sum() > 1.5 * (plain[..., 3] > 100).sum()
+
+
+def test_make_label_follows_the_current_settings(qapp, monkeypatch):
+    monkeypatch.setattr(N, "STYLE", N.NameStyle())
+    N.set_style(N.NameStyle(show=False))
+    assert N.make_label("资料.txt", page()) is None
+
+
+def test_small_names_shrink_even_when_the_width_is_full_and_large_never_cuts_sooner():
+    rgba = page()
+    name = "二〇二六年度第三季度项目资料终稿.docx"
+    normal = N.place_name(name, rgba, width)[1]
+    small = N.place_name(name, rgba, width, scale=0.8)[1]
+    large = N.place_name(name, rgba, width, scale=1.25)[1]
+    assert small.px < normal.px
+    assert large.px >= normal.px and (not large.elided or large.kept >= normal.kept)
+    assert not small.elided or small.kept >= normal.kept

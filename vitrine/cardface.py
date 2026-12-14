@@ -117,16 +117,28 @@ def _width(text: str, px: int) -> float:
     return _metrics(px).horizontalAdvance(text)
 
 
-def fit_name(name: str, room: float | None = None, room_h: float | None = None) -> tuple[tuple[str, ...], int]:
+def fit_name(name: str, room: float | None = None, room_h: float | None = None,
+             scale: float = 1.0) -> tuple[tuple[str, ...], int]:
     """(lines, font px) for the ribbon: the largest size NAME_MAX_PX..NAME_MIN_PX
     at which the name fits on one line, or two (name_label's break rules), else
     NAME_MIN_PX on two lines elided in the middle (extension kept)."""
     from .renderer import name_label as N
     room = ribbon_room() if room is None else room
     room_h = ribbon_room_h() if room_h is None else room_h
-    box = N.TextBox(0.0, 0.0, room, room_h, cap=NAME_MAX_PX)
-    lay = N.layout_name(name, box, _width, keep_ext=True, min_px=NAME_MIN_PX)
-    return lay.lines, lay.px
+    def fit(min_px: int, max_px: int):
+        box = N.TextBox(0.0, 0.0, room, room_h, cap=max_px)
+        return N.layout_name(name, box, _width, keep_ext=True, min_px=min_px, max_px=max_px)
+
+    # the user's name size, as on the icons (name_label.place_name)
+    if scale >= 1:
+        lay = fit(NAME_MIN_PX, round(NAME_MAX_PX * scale))
+        return lay.lines, lay.px
+    lay = fit(NAME_MIN_PX, NAME_MAX_PX)
+    if lay.elided:
+        small = fit(round(NAME_MIN_PX * scale), round(NAME_MAX_PX * scale))
+        if not small.elided:
+            return small.lines, small.px
+    return lay.lines, max(8, round(lay.px * scale))
 
 
 def ribbon_room() -> float:
@@ -246,7 +258,9 @@ def make_front(icon_rgba: np.ndarray, name: str, rarity: C.Rarity = C.UR) -> np.
     p.drawPolygon(_ribbon_poly(0))
     p.setBrush(QColor(*PLATE))
     p.drawPolygon(_ribbon_poly(PLATE_INSET))
-    lines, px = fit_name(name)
+    from .renderer import name_label as N
+    style = N.STYLE           # the user's name settings; the card's plate is always there
+    lines, px = fit_name(name, scale=style.scale) if style.show else ((), NAME_MIN_PX)
     f = name_font(px)
     fm = _metrics(px)
     from .renderer.name_label import LINE_GAP
