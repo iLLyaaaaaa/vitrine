@@ -41,3 +41,8 @@ docs/prototype/*.png
 /.claude/settings.local.json
 Thumbs.db
 .DS_Store
+
+# Local development notes: kept on disk, not published
+/CLAUDE.md
+/docs/plan.md
+/docs/progress.md

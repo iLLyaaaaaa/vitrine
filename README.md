@@ -115,4 +115,4 @@ Building uses [PyInstaller](https://pyinstaller.org/) (GPL-2.0 with an exception
 
 ## License
 
-No license has been chosen yet.
+Vitrine is released under the [MIT License](LICENSE). The third-party libraries above keep their own licenses.
