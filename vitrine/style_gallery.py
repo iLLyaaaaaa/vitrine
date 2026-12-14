@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPen, QPixma
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from . import config as C
-from .tray import STYLE_LABELS
+from .i18n import style_label, tr
 
 COLOURS = {
     "gem": ("#7650e4", "#379cf3"), "prism": ("#d8489c", "#9355e8"),
@@ -83,7 +83,7 @@ class StyleGallery(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         head = QHBoxLayout()
-        self.title = QLabel("展示风格")
+        self.title = QLabel()
         self.title.setObjectName("section")
         head.addWidget(self.title)
         head.addStretch()
@@ -96,7 +96,7 @@ class StyleGallery(QWidget):
         grid.setSpacing(10)
         self.buttons = {}
         for i, key in enumerate(C.STYLE_CHOICES):
-            b = QPushButton(style_icon(key), STYLE_LABELS[key])
+            b = QPushButton(style_icon(key), style_label(key))
             b.setIconSize(QSize(32, 32))
             b.setObjectName("tile")
             b.setMinimumSize(182, 56)
@@ -131,20 +131,22 @@ class StyleGallery(QWidget):
 
     def sync(self, cfg):
         n = len(cfg.random_pool)
-        self.title.setText(f"随机池  {n} / {len(C.STYLES)}" if self.editing else "展示风格")
-        self.edit.setText("完成" if self.editing else f"编辑随机池 · {n} 种")
+        self.title.setText(tr("随机池  {n} / {total}", n=n, total=len(C.STYLES)) if self.editing
+                           else tr("展示风格"))
+        self.edit.setText(tr("完成") if self.editing else tr("编辑随机池 · {n} 种", n=n))
         if self.editing:
-            hint = "至少保留一种风格。" if n == 1 else "勾选参与随机的风格，至少保留一种。"
+            hint = tr("至少保留一种风格。") if n == 1 else tr("勾选参与随机的风格，至少保留一种。")
         elif cfg.style == "random":
-            hint = f"仅展示{STYLE_LABELS[cfg.random_pool[0]]}。" if n == 1 else f"在 {n} 种风格中随机展示，相邻两次不重复。"
+            hint = (tr("仅展示{style}。", style=style_label(cfg.random_pool[0])) if n == 1
+                    else tr("在 {n} 种风格中随机展示，相邻两次不重复。", n=n))
         else:
-            hint = "点击卡片切换风格。选择「每次随机」启用随机池。"
+            hint = tr("点击卡片切换风格。选择「每次随机」启用随机池。")
         self.hint.setText(hint)
         for key, b in self.buttons.items():
             select_all = self.editing and key == "random"
             checked = key in cfg.random_pool if self.editing else key == cfg.style
             b.setChecked(checked)
-            name = "全部选中" if select_all else STYLE_LABELS[key]
+            name = tr("全部选中") if select_all else style_label(key)
             b.setText("  " + name + ("  ✓" if checked else ""))
             b.setAccessibleName(name)
-            b.setToolTip("至少保留一种风格" if self.editing and checked and n == 1 else "")
+            b.setToolTip(tr("至少保留一种风格") if self.editing and checked and n == 1 else "")

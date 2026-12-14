@@ -7,8 +7,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from . import brand
 from . import config as C
-
-STYLE_LABELS = {"gem": "宝石台", "prism": "宝石台·棱彩", "orbit": "星轨", "magic": "魔法阵", "crystal": "水晶球", "card": "抽卡出货", "holo": "全息投影", "random": "每次随机"}
+from .i18n import style_label, tr
 
 
 class Tray(QObject):
@@ -22,17 +21,17 @@ class Tray(QObject):
         self.icon = QSystemTrayIcon(self._icons[0])
         self.menu = QMenu()
 
-        self.pause_action = self.menu.addAction("暂停")
+        self.pause_action = self.menu.addAction("")
         self.pause_action.triggered.connect(lambda: self.ctl.set_paused(not self.ctl.paused))
 
-        styles = self.menu.addMenu("风格")
+        self.style_menu = styles = self.menu.addMenu("")
         self.style_group = QActionGroup(self)
         self.style_group.setExclusive(True)
         self.style_actions: dict[str, QAction] = {}
         for key in C.STYLE_CHOICES:
             if key == "random":
                 styles.addSeparator()
-            act = styles.addAction(STYLE_LABELS[key])
+            act = styles.addAction("")
             act.setCheckable(True)
             act.setData(key)
             self.style_group.addAction(act)
@@ -40,9 +39,11 @@ class Tray(QObject):
         self.style_group.triggered.connect(lambda act: self.ctl.update(style=act.data()))
 
         self.menu.addSeparator()
-        self.menu.addAction("设置…").triggered.connect(self.settings_requested.emit)
+        self.settings_action = self.menu.addAction("")
+        self.settings_action.triggered.connect(self.settings_requested.emit)
         self.menu.addSeparator()
-        self.menu.addAction("退出").triggered.connect(self.quit_requested.emit)
+        self.quit_action = self.menu.addAction("")
+        self.quit_action.triggered.connect(self.quit_requested.emit)
 
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self._activated)
@@ -62,8 +63,13 @@ class Tray(QObject):
 
     def _sync(self, cfg: C.Config) -> None:
         self.style_actions[cfg.style].setChecked(True)
-        self.style_actions["random"].setText(f"每次随机（{len(cfg.random_pool)} 种）")
+        self.style_menu.setTitle(tr("风格"))
+        for key, act in self.style_actions.items():
+            act.setText(style_label(key))
+        self.style_actions["random"].setText(tr("每次随机（{n} 种）", n=len(cfg.random_pool)))
+        self.settings_action.setText(tr("设置…"))
+        self.quit_action.setText(tr("退出"))
         paused = self.ctl.paused
-        self.pause_action.setText("继续" if paused else "暂停")
+        self.pause_action.setText(tr("继续") if paused else tr("暂停"))
         self.icon.setIcon(self._icons[1 if paused else 0])
-        self.icon.setToolTip(f"Vitrine · {STYLE_LABELS[cfg.style]}" + ("（已暂停）" if paused else ""))
+        self.icon.setToolTip(f"Vitrine · {style_label(cfg.style)}" + (tr("（已暂停）") if paused else ""))

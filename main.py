@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     keepalive.start(250)
 
     from vitrine import __version__, brand
+    from vitrine.i18n import tr
     from vitrine.app import AppController
     from vitrine.flat_stage import FlatStage
     from vitrine.hover import HoverController
@@ -218,8 +219,8 @@ def main(argv: list[str] | None = None) -> int:
         settings.disable_preview()
         ctl.replace_stage(FlatStage(library, fx=ctl.cfg.fx / 100, fps=ctl.cfg.fps, style=ctl.cfg.style))
         old.close()
-        notice("3D 显示出错，已改用简化的 2D 效果（图标放大加光圈）。\n"
-               f"重启 Vitrine 会再试 3D。详情见日志：\n{C.log_dir() / 'vitrine.log'}")
+        notice(tr("3D 显示出错，已改用简化的 2D 效果（图标放大加光圈）。\n重启 Vitrine 会再试 3D。详情见日志：\n{log}",
+                  log=C.log_dir() / "vitrine.log"))
     if hasattr(stage, "broken"):
         stage.broken.connect(on_broken)
 
@@ -229,8 +230,8 @@ def main(argv: list[str] | None = None) -> int:
         settings.open()
     if gl_failed:
         QTimer.singleShot(0, lambda: notice(
-            "这台电脑上无法使用 3D 显示（OpenGL 3.3 初始化失败），已改用简化的 2D 效果（图标放大加光圈）。\n"
-            f"原因：{gl_failed}\n详情见日志：\n{C.log_dir() / 'vitrine.log'}"))
+            tr("这台电脑上无法使用 3D 显示（OpenGL 3.3 初始化失败），已改用简化的 2D 效果（图标放大加光圈）。\n"
+               "原因：{reason}\n详情见日志：\n{log}", reason=gl_failed, log=C.log_dir() / "vitrine.log")))
 
     if args.cpu:
         meter = CpuMeter()

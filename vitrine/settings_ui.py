@@ -21,7 +21,7 @@ from . import brand, icons
 from . import config as C
 from .desktop import Rect
 from .overlay import ICON_OF_RECT, ICON_TOP_PAD, OBJ_ABOVE_ICON, SIZE_SCALE, STAGE_DOWN, STAGE_HALF_W, STAGE_UP, stage_geometry
-from .tray import STYLE_LABELS
+from .i18n import style_label, tr
 from .style_gallery import StyleGallery
 
 log = logging.getLogger(__name__)
@@ -29,7 +29,8 @@ log = logging.getLogger(__name__)
 SIZE_LABELS = {"small": "小", "medium": "中", "large": "大"}
 NAME_SIZE_LABELS = {"small": "小", "medium": "标准", "large": "大"}
 NAME_PLATE_LABELS = {"auto": "自动", "plate": "始终加底板"}
-SAMPLE_DOC_NAME = "季度报告 终稿.docx"     # long enough to show two lines and eliding
+LANGUAGE_LABELS = {"": "跟随系统", "zh": "中文", "en": "English"}   # the names stay in their own language
+SAMPLE_DOC_NAME = "季度报告 终稿.docx"     # long enough to show two lines and eliding (translated)
 
 
 def sample_document_rgba(n: int = 256) -> np.ndarray:
@@ -128,8 +129,8 @@ class PreviewView(QWidget):
 
     def asset(self):
         if self.sample == "doc":
-            if self._doc is None:
-                doc = icons.process_icon(icons.icon_from_rgba(sample_document_rgba(256)), SAMPLE_DOC_NAME)
+            if self._doc is None or self._doc.name != tr(SAMPLE_DOC_NAME):
+                doc = icons.process_icon(icons.icon_from_rgba(sample_document_rgba(256)), tr(SAMPLE_DOC_NAME))
                 doc.category, doc.generic = "document", True
                 self._doc = doc
             return self._doc
@@ -226,7 +227,7 @@ class SettingsWindow(QWidget):
         super().__init__()
         self.ctl = controller
         self.autostart = autostart_mod
-        self.setWindowTitle("Vitrine 设置")
+        self._texts: list[tuple[QWidget, str]] = []    # (widget, Chinese source text) for retranslate
         self.setWindowIcon(brand.app_icon())
 
         self._last_cfg = controller.cfg
@@ -243,7 +244,7 @@ class SettingsWindow(QWidget):
         self.fps_group, fps_row = self._radios({str(f): f"{f} fps" for f in C.FPS_CHOICES})
         self.fps_group.idClicked.connect(lambda i: self.ctl.update(fps=C.FPS_CHOICES[i]))
 
-        self.name_box = QCheckBox("在图标上显示文件名")
+        self.name_box = self._t(QCheckBox(), "在图标上显示文件名")
         self.name_box.toggled.connect(lambda on: self.ctl.update(name_show=on))
         self.name_size_group, name_size_row = self._radios(NAME_SIZE_LABELS)
         self.name_size_group.idClicked.connect(lambda i: self.ctl.update(name_size=C.SIZES[i]))
@@ -251,16 +252,20 @@ class SettingsWindow(QWidget):
         self.name_plate_group.idClicked.connect(lambda i: self.ctl.update(name_plate=i == 1))
         self.name_rows = (name_size_row, name_plate_row)
 
-        self.autostart_box = QCheckBox("登录 Windows 后自动运行")
+        self.language_group, language_row = self._radios(LANGUAGE_LABELS)
+        self.language_group.idClicked.connect(
+            lambda i: self.ctl.update(language=tuple(LANGUAGE_LABELS)[i]))
+
+        self.autostart_box = self._t(QCheckBox(), "登录 Windows 后自动运行")
         self.autostart_box.toggled.connect(self._autostart_toggled)
 
         self.preview = PreviewView(stage) if stage is not None else None
-        self.preview_button = QPushButton("重新预览")
+        self.preview_button = QPushButton()
         self.preview_button.setObjectName("primary")
         self.preview_button.clicked.connect(self.play_preview)
         self.preview_title = QLabel()
         self.preview_title.setObjectName("section")
-        self.unavailable = QLabel("当前模式不支持 3D 预览")
+        self.unavailable = self._t(QLabel(), "当前模式不支持 3D 预览")
         self.unavailable.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.unavailable.setObjectName("unavailable")
         self.unavailable.setFixedSize(*PREVIEW_SIZE)
@@ -289,7 +294,7 @@ class SettingsWindow(QWidget):
         title.setObjectName("brand")
         header.addWidget(title)
         header.addStretch()
-        self.note = QLabel("设置自动保存")
+        self.note = self._t(QLabel(), "设置自动保存")
         self.note.setObjectName("muted")
         header.addWidget(self.note)
         lay.addLayout(header)
@@ -317,7 +322,7 @@ class SettingsWindow(QWidget):
         grid.setVerticalSpacing(9)
         self.style_heading = QLabel()
         self.style_heading.setObjectName("section")
-        general = QLabel("全局设置")
+        general = self._t(QLabel(), "全局设置")
         general.setObjectName("section")
         grid.addWidget(self.style_heading, 0, 0, 1, 2)
         grid.addWidget(general, 0, 3, 1, 2)
@@ -327,19 +332,21 @@ class SettingsWindow(QWidget):
             ("展示大小", size_row), ("帧率", fps_row),
         )):
             col = (i%2)*3
-            grid.addWidget(QLabel(label), 1 + i//2, col)
+            grid.addWidget(self._t(QLabel(), label), 1 + i//2, col)
             grid.addWidget(field, 1 + i//2, col+1)
             grid.setColumnStretch(col+1, 1)
         grid.setColumnMinimumWidth(2, 14)
         grid.addWidget(self.autostart_box, 3, 3, 1, 2)
-        names = QLabel("文件名 · 全局")
+        names = self._t(QLabel(), "文件名 · 全局")
         names.setObjectName("section")
         grid.addWidget(names, 4, 0, 1, 2)
         grid.addWidget(self.name_box, 5, 0, 1, 2)
-        grid.addWidget(QLabel("字号"), 5, 3)
+        grid.addWidget(self._t(QLabel(), "字号"), 5, 3)
         grid.addWidget(name_size_row, 5, 4)
-        grid.addWidget(QLabel("可读性"), 6, 0)
+        grid.addWidget(self._t(QLabel(), "可读性"), 6, 0)
         grid.addWidget(name_plate_row, 6, 1)
+        grid.addWidget(QLabel("语言 · Language"), 6, 3)       # findable in either language
+        grid.addWidget(language_row, 6, 4)
         lay.addWidget(controls)
         lay.addStretch()
         for button in panel.findChildren(QPushButton):
@@ -374,14 +381,19 @@ class SettingsWindow(QWidget):
         h.addWidget(b)
         return w
 
-    @staticmethod
-    def _radios(labels: dict[str, str]):
+    def _t(self, widget, text: str):
+        """Show `text` (Chinese source) in the current language, and again after a switch."""
+        self._texts.append((widget, text))
+        widget.setText(tr(text))
+        return widget
+
+    def _radios(self, labels: dict[str, str]):
         group = QButtonGroup()
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         for i, text in enumerate(labels.values()):
-            b = QRadioButton(text)
+            b = self._t(QRadioButton(), text)
             group.addButton(b, i)
             h.addWidget(b)
         h.addStretch(1)
@@ -394,7 +406,7 @@ class SettingsWindow(QWidget):
         self.ctl.update(for_style=self._editing_style, fx=v)
 
     def _dwell_changed(self, v: int) -> None:
-        self.dwell_label.setText(f"{v / 10:.1f} 秒")
+        self.dwell_label.setText(tr("{s:.1f} 秒", s=v / 10))
         self.ctl.update(dwell_ms=v * 100)
 
     def _autostart_toggled(self, on: bool) -> None:
@@ -402,14 +414,14 @@ class SettingsWindow(QWidget):
             self.autostart.set_enabled(on)
         except OSError as ex:
             log.exception("autostart change failed")
-            QMessageBox.warning(self, "Vitrine", f"开机自启设置失败：{ex}")
+            QMessageBox.warning(self, "Vitrine", tr("开机自启设置失败：{ex}", ex=ex))
         self.sync_autostart()
 
     def _sync_display(self, style: str) -> None:
         self._editing_style = style
-        self.style_heading.setText(f"{STYLE_LABELS[style]} · 独立设置")
+        self.style_heading.setText(tr("{style} · 独立设置", style=style_label(style)))
         doc = self.preview is not None and self.preview.sample == "doc"
-        self.preview_title.setText(f"预览 · {STYLE_LABELS[style]}" + (" · 文件名示例" if doc else ""))
+        self.preview_title.setText(tr("预览 · {style}", style=style_label(style)) + (tr(" · 文件名示例") if doc else ""))
         fx, size = self.ctl.cfg.display_for(style)
         self.fx_slider.blockSignals(True)
         self.fx_slider.setValue(fx)
@@ -440,7 +452,7 @@ class SettingsWindow(QWidget):
         self.dwell_slider.blockSignals(True)
         self.dwell_slider.setValue(cfg.dwell_ms // 100)
         self.dwell_slider.blockSignals(False)
-        self.dwell_label.setText(f"{cfg.dwell_ms / 1000:.1f} 秒")
+        self.dwell_label.setText(tr("{s:.1f} 秒", s=cfg.dwell_ms / 1000))
         self.fps_group.button(C.FPS_CHOICES.index(cfg.fps)).setChecked(True)
         self.name_box.blockSignals(True)
         self.name_box.setChecked(cfg.name_show)
@@ -451,7 +463,10 @@ class SettingsWindow(QWidget):
             row.setEnabled(cfg.name_show)
         names_changed = (old.name_show, old.name_size, old.name_plate) != \
                         (cfg.name_show, cfg.name_size, cfg.name_plate)
-        self.preview_button.setText("换一个" if cfg.style == "random" and len(cfg.random_pool) > 1 else "重新预览")
+        self.preview_button.setText(tr("换一个") if cfg.style == "random" and len(cfg.random_pool) > 1 else tr("重新预览"))
+        self.language_group.button(tuple(LANGUAGE_LABELS).index(cfg.language)).setChecked(True)
+        if old.language != cfg.language or self.windowTitle() != tr("Vitrine 设置"):
+            self.retranslate()
         if self.preview is not None and old.fps != cfg.fps:
             self.preview.timer.setInterval(max(1, round(1000 / cfg.fps)))
 
@@ -473,6 +488,12 @@ class SettingsWindow(QWidget):
             self._play(style)
         else:
             self._sync_display(style)
+
+    def retranslate(self) -> None:
+        """Every fixed text in the current language (the changing ones are set in sync)."""
+        self.setWindowTitle(tr("Vitrine 设置"))
+        for widget, text in self._texts:
+            widget.setText(tr(text))
 
     def sync_autostart(self) -> None:
         self.autostart_box.blockSignals(True)

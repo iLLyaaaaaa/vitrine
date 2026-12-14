@@ -102,7 +102,9 @@ class AppController(QObject):
     def _apply(self, old: C.Config | None) -> None:
         cfg = self.cfg
         self.hover.logic.set_dwell_ms(cfg.dwell_ms)
+        from . import i18n
         from .renderer import name_label
+        i18n.set_language(i18n.resolve(cfg.language))
         name_label.set_style(name_label.NameStyle(cfg.name_show, C.NAME_SCALES[cfg.name_size],
                                                   cfg.name_plate))
         if self.stage is not None:
